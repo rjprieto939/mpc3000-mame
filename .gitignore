@@ -7,7 +7,7 @@
 *.hfe
 *.chd
 *.hds
-roms/**
+/roms/**
 !dist/roms/mpc3000/LEEME.txt
-mame/
-build/
+/mame/
+/build/
