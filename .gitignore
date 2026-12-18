@@ -1,0 +1,13 @@
+# Nunca subir ROMs ni imagenes de disco (tienen derechos de autor)
+*.bin
+*.rom
+*.zip
+*.7z
+*.img
+*.hfe
+*.chd
+*.hds
+roms/**
+!dist/roms/mpc3000/LEEME.txt
+mame/
+build/
