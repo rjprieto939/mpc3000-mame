@@ -21,7 +21,9 @@ jobs:
       run: scripts/prepare.sh
     - name: Compilar solo la MPC3000
       working-directory: mame
-      run: make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp NO_USE_QTDEBUG=1 -j4
+      run: |
+        make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp USE_QTDEBUG=0 -j4
+        cp mamempc3000 mpc3000
     - name: Validar driver
       working-directory: mame
       run: |
@@ -48,7 +50,9 @@ jobs:
         OVERRIDE_AR: llvm-ar
         ARCHOPTS: -fuse-ld=lld
         USE_SDL3: 1
-      run: make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j4
+      run: |
+        make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j4
+        cp mamempc3000.exe mpc3000.exe
     - name: Validar driver
       working-directory: mame
       run: ./mpc3000.exe -validate mpc3000
