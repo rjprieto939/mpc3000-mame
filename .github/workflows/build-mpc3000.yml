@@ -39,7 +39,7 @@ jobs:
     - uses: msys2/setup-msys2@v2
       with:
         msystem: UCRT64
-        install: git make zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-llvm mingw-w64-ucrt-x86_64-sdl3
+        install: git make zip mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-lld mingw-w64-ucrt-x86_64-llvm
     - uses: actions/checkout@v4
     - name: Bajar MAME (commit fijo) y aplicar arreglos
       run: scripts/prepare.sh
@@ -48,7 +48,6 @@ jobs:
       env:
         OVERRIDE_AR: llvm-ar
         ARCHOPTS: -fuse-ld=lld
-        USE_SDL3: 1
       run: |
         make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j4
     - name: Validar driver
