@@ -23,7 +23,6 @@ jobs:
       working-directory: mame
       run: |
         make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp USE_QTDEBUG=0 -j4
-        cp mamempc3000 mpc3000
     - name: Validar driver
       working-directory: mame
       run: |
@@ -52,7 +51,6 @@ jobs:
         USE_SDL3: 1
       run: |
         make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j4
-        cp mamempc3000.exe mpc3000.exe
     - name: Validar driver
       working-directory: mame
       run: ./mpc3000.exe -validate mpc3000
