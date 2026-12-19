@@ -62,6 +62,9 @@ public:
     // Busca mpc3000(.exe) junto al plugin y en la carpeta de datos.
     static juce::File findMameNear (const juce::File& dataDir);
     static juce::File defaultDataDir();
+    // Busca MPC.SYS (sistema 3.11) en los sitios habituales: carpeta de datos, junto al plugin,
+    // Documentos, Escritorio, Descargas y Musica (hasta 3 niveles de carpetas).
+    static juce::File findMpcSys (const juce::File& dataDir);
 
 private:
     void run() override;

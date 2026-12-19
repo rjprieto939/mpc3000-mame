@@ -35,6 +35,7 @@ cd mame && make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j8
 | 5 | Sin la ROM IC602 el panel no funcionaba. | Panel emulado: envía al TE7774 los mismos mensajes serie que manda el 78C10. |
 | 6 | El LC7981 necesitaba `hd61830.bin`, que no se distribuye. | Si falta, se usa una fuente 5x7 propia (la de X11, de dominio público). |
 | 7 | MB89352 (SCSI): tras un *select timeout* la línea SEL se quedaba puesta y el sistema se colgaba en "Searching SCSI". | Un reset del bus (o RESET AND DISABLE) suelta todas las líneas. |
+| 9 | Sin discos SCSI el sistema esperaba ~30 s en "Searching SCSI for hard disk". | Si no hay ningún dispositivo SCSI conectado, se pulsa <Cancel> (SOFT KEY 4) solo. Con el plugin, además, el arranque corre a toda velocidad hasta la pantalla Play/Record: lista en 1-3 s. |
 | 8 | No había forma de usar la máquina desde un plugin. | Puente con MPC3000 Studio (`MPC3000_BRIDGE=puerto`): recibe los bytes del panel IC602 y MIDI IN 1; envía las 10 salidas del DSP (sin tocarlas: un *tap* las copia), la pantalla a 1 bit y los LEDs. Si el plugin se cierra, el emulador también. |
 
 ## Pendiente (en orden)

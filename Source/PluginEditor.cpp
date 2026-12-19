@@ -578,6 +578,8 @@ void MPC3000Editor::timerCallback()
         auto t = proc.bridge.statusText();
         if (proc.bridge.state() == MameBridge::State::Off && coreMessage.isNotEmpty())
             t = coreMessage;
+        else if (proc.bridge.state() == MameBridge::State::Off && ! proc.coreSettings.mpcSys.existsAsFile())
+            t = "Toca aqui y elige MPC.SYS";
         t += juce::String (juce::CharPointer_UTF8 ("  \xe2\x96\xbe"));
         if (coreButton.getButtonText() != t)
             coreButton.setButtonText (t);

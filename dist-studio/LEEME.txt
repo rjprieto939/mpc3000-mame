@@ -2,9 +2,10 @@ MPC3000 Studio - con la MPC3000 real
 ====================================
 
 1. Abre "MPC3000 Studio.exe" (version independiente). El emulador ya esta en la carpeta MPC3000-MAME.
-2. Pulsa el boton oscuro debajo de "INTEGRATED RHYTHM MACHINE" > "Elegir MPC.SYS..." y elige tu
-   MPC.SYS (sistema 3.11). La maquina arranca en unos 30-40 segundos y la pantalla muestra
-   Play/Record: desde ahi todo es el sistema operativo real.
+2. La maquina arranca sola: busca tu MPC.SYS (sistema 3.11) en Documentos, Escritorio, Descargas,
+   Musica y junto al programa, y en 1-3 segundos esta en Play/Record lista para usarse.
+   Si no lo encuentra, el boton oscuro debajo de "INTEGRATED RHYTHM MACHINE" dice
+   "Toca aqui y elige MPC.SYS": eligelo una vez y desde entonces arranca sola siempre.
 3. Para usarla como VST3 en tu DAW: ejecuta "Instalar-VST3.bat" como administrador (copia el plugin a
    la carpeta VST3 y el emulador a %APPDATA%\MPC3000-Studio\mame).
 

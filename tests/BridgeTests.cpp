@@ -47,12 +47,12 @@ int main()
         }
     };
 
-    pump (40);
+    pump (8);   // arranque rapido: sin SCSI se cancela la busqueda y el arranque va a toda velocidad
     std::printf ("estado: %s ; audio recibido %llu frames ; pantallas %u\n", bridge.statusText().toRawUTF8(),
                  (unsigned long long) bridge.audioFramesReceived(), bridge.lcdSerial());
     CHECK (bridge.state() == MameBridge::State::Running);
     CHECK (bridge.lcdSerial() > 0);
-    CHECK (bridge.audioFramesReceived() > 44100 * 20);
+    CHECK (bridge.audioFramesReceived() > 44100 * 4);
     CHECK (! controller.localModel.load());
 
     // REC + PLAY desde el panel (como con el raton)

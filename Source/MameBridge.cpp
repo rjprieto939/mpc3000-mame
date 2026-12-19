@@ -39,6 +39,47 @@ juce::File MameBridge::findMameNear (const juce::File& dataDir)
     return {};
 }
 
+juce::File MameBridge::findMpcSys (const juce::File& dataDir)
+{
+    auto isSys = [] (const juce::File& f) { return f.getFileName().equalsIgnoreCase ("MPC.SYS") && f.getSize() > 100000; };
+    if (auto f = dataDir.getChildFile ("roms").getChildFile ("mpc3000").getChildFile ("mpc.sys"); isSys (f))
+        return f;
+
+    juce::Array<juce::File> roots;
+    auto d = juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory();
+    for (int i = 0; i < 3 && d.exists(); ++i, d = d.getParentDirectory())
+        roots.add (d);
+    const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory);
+    roots.add (juce::File::getSpecialLocation (juce::File::userDocumentsDirectory));
+    roots.add (juce::File::getSpecialLocation (juce::File::userDesktopDirectory));
+    roots.add (home.getChildFile ("Downloads"));
+    roots.add (juce::File::getSpecialLocation (juce::File::userMusicDirectory));
+    roots.add (home.getChildFile ("OneDrive").getChildFile ("Documents"));
+    roots.add (home.getChildFile ("OneDrive").getChildFile ("Desktop"));
+
+    int budget = 20000;   // carpetas como mucho: que no tarde
+    for (auto& root : roots)
+    {
+        juce::Array<juce::File> level { root };
+        for (int depth = 0; depth <= 3 && ! level.isEmpty() && budget > 0; ++depth)
+        {
+            juce::Array<juce::File> next;
+            for (auto& dir : level)
+            {
+                if (--budget <= 0) break;
+                for (const auto& e : juce::RangedDirectoryIterator (dir, false, "*", juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles))
+                {
+                    const auto& f = e.getFile();
+                    if (e.isDirectory()) { if (depth < 3) next.add (f); }
+                    else if (isSys (f)) return f;
+                }
+            }
+            level.swapWith (next);
+        }
+    }
+    return {};
+}
+
 juce::String MameBridge::statusText() const
 {
     switch (currentState.load())

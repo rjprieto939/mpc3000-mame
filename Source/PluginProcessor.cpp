@@ -93,10 +93,16 @@ void MPC3000AudioProcessor::loadCoreSettings()
         coreSettings.mameExe = juce::File (x->getStringAttribute ("mame"));
         coreSettings.mpcSys = juce::File (x->getStringAttribute ("mpcsys"));
         coreSettings.floppy = juce::File (x->getStringAttribute ("floppy"));
-        coreEnabled = x->getBoolAttribute ("core", false);
+        coreEnabled = x->getBoolAttribute ("core", true);
     }
+    else
+        coreEnabled = true;   // primera vez: si hay emulador y MPC.SYS, la maquina real arranca sola
     if (! coreSettings.mameExe.existsAsFile())
         coreSettings.mameExe = MameBridge::findMameNear (dir);
+    if (! coreSettings.mpcSys.existsAsFile())
+        coreSettings.mpcSys = MameBridge::findMpcSys (dir);
+    if (! coreSettings.mameExe.existsAsFile() || ! coreSettings.mpcSys.existsAsFile())
+        coreEnabled = false;
 }
 
 void MPC3000AudioProcessor::saveCoreSettings() const

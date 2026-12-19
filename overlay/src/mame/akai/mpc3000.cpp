@@ -99,6 +99,7 @@ MPCs on other hardware:
 
 #include "emupal.h"
 #include "screen.h"
+#include "video.h"
 #include "softlist_dev.h"
 #include "speaker.h"
 
@@ -280,6 +281,8 @@ private:
 	uint8_t m_panel_pads_prev[4]{};
 	int m_panel_dial_prev = 0;
 	int m_panel_slider_sent = -1;
+	bool m_scsi_cancel_done = false;
+	bool m_fast_boot = false;
 
 	// puente con MPC3000 Studio
 	uint32_t screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect);
@@ -338,6 +341,7 @@ void mpc3000_state::machine_reset()
 	m_panel_bits = 0;
 	m_panel_dial_prev = m_dataentry->read();
 	m_panel_slider_sent = -1;
+	m_scsi_cancel_done = false;
 	for (int i = 0; i < 8; i++) m_panel_keys_prev[i] = 0xff;
 	for (int i = 0; i < 4; i++) m_panel_pads_prev[i] = 0;
 	if (m_panel_hle)
@@ -505,6 +509,51 @@ TIMER_CALLBACK_MEMBER(mpc3000_state::panel_scan_tick)
 		panel_send(0xb0, 0x00, slider);
 		m_panel_slider_sent = slider;
 	}
+
+	// Arranque rapido: sin discos SCSI conectados, el sistema se queda ~30 s en
+	// "Searching SCSI for hard disk... <Cancel>" esperando a que gire un disco que no existe.
+	// Se pulsa <Cancel> (SOFT KEY 4) una vez, como haria uno en la maquina.
+	if (!m_scsi_cancel_done)
+	{
+		static const char probe[] = "SCSI for hard disk";
+		bool match = true;
+		for (int i = 0; probe[i] && match; i++)
+			match = m_lcdc->space().read_byte(280 + 10 + i) == uint8_t(probe[i]);
+		if (match)
+		{
+			m_scsi_cancel_done = true;
+			bool any_scsi = false;
+			for (int id = 0; id < 7; id++)
+				if (auto *c = subdevice<nscsi_connector>(util::string_format("scsi:%d", id)); c && c->get_card_device())
+					any_scsi = true;
+			if (!any_scsi)
+			{
+				logerror("arranque: sin discos SCSI, se cancela la busqueda\n");
+				panel_send(0x90, 0x49, 0x7f);
+				panel_send(0x90, 0x49, 0x00);
+			}
+		}
+		else if (machine().time() > attotime::from_seconds(120))
+			m_scsi_cancel_done = true;
+	}
+
+	// Con el plugin, el arranque va a toda velocidad hasta que aparece la pantalla principal.
+	if (m_fast_boot)
+	{
+		if (machine().video().throttled())
+			machine().video().set_throttled(false);   // se hace aqui: al arrancar, MAME aplica la opcion -throttle despues de machine_start
+		static const char probe[] = "Play/Record";
+		bool match = true;
+		for (int i = 0; probe[i] && match; i++)
+			match = m_lcdc->space().read_byte(14 + i) == uint8_t(probe[i]);
+		if (match || machine().time() > attotime::from_seconds(60))
+		{
+			m_fast_boot = false;
+			machine().video().set_throttled(true);
+			m_tap->m_pending.clear();   // lo del arranque no se oye
+			osd_printf_info("MPC3000 Studio: sistema listo en %.1f s de maquina\n", machine().time().as_double());
+		}
+	}
 }
 
 //-------------------------------------------------
@@ -526,6 +575,7 @@ void mpc3000_state::bridge_open()
 	}
 	m_tap->m_capture = true;
 	m_midi_bit_timer->adjust(attotime::from_hz(31250), 0, attotime::from_hz(31250));
+	m_fast_boot = true;
 	const uint32_t rate = 44100;
 	const uint8_t hello[6] = { 1, uint8_t(rate), uint8_t(rate >> 8), uint8_t(rate >> 16), uint8_t(rate >> 24), uint8_t(mpc3000_audio_tap_device::CHANNELS) };
 	bridge_send('H', hello, sizeof(hello));
