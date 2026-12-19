@@ -1,0 +1,46 @@
+# Panel de la MPC3000: el trabajo de la ROM IC602 sin la ROM
+
+El procesador del panel de la MPC3000 (un uPD78C10 con la ROM IC602 de 32 KB) solo hace cinco cosas: leer la matriz de botones, leer los 16 pads (velocidad y presión), leer la rueda Data Entry, leer el slider Note Variation y mandarlo todo al procesador principal por una línea serie. **No recibe nada.** Los LEDs y la pantalla los maneja directamente el procesador principal.
+
+Por eso se puede sustituir sin la ROM, siempre que se envíen los mismos mensajes que ella.
+
+## Protocolo
+
+Funciona a 31250 baudios 8N1, igual que MIDI. Entra por el canal 3 del TE7774 (IRQ5) y lo interpreta la rutina que hay en `MPC.SYS 3.11` en la dirección 0x2C1C5 de la imagen. Son mensajes de 3 bytes:
+
+| Mensaje | Significado |
+|---|---|
+| `90 pp vv` | Pad `pp` (0-15) golpeado con velocidad `vv` (1-127). `vv = 0`: pad soltado. |
+| `A0 pp xx` | Presión (aftertouch) del pad `pp`. |
+| `90 kk vv` | Botón `kk` (0x40-0x79). `vv ≠ 0`: pulsado; `vv = 0`: soltado. |
+| `B0 cc vv` | Slider Note Variation, `vv` = 0-127. El sistema ignora `cc`. |
+| `E0 00 00` / `E0 7F 7F` | Rueda Data Entry: +1 / −1. |
+
+El sistema numera los pads del panel empezando por la fila de arriba y los convierte con la tabla `0c 0d 0e 0f 08 09 0a 0b 04 05 06 07 00 01 02 03`.
+
+## Códigos de los botones
+
+Los comprobé pulsando cada botón con el sistema 3.11 real en el emulador y mirando la pantalla, los LEDs y el contador `Now`. Los marcados con (d) están deducidos del orden de la tabla del sistema y todavía no se han visto en pantalla.
+
+| Código | Botón | Código | Botón | Código | Botón |
+|---|---|---|---|---|---|
+| 40 | FULL LEVEL | 54-56 | 1, 2, 3 | 66 | ERASE |
+| 41 | 16 LEVELS | 57 | SEQ EDIT | 67 | TIMING CORRECT |
+| 42 | AFTER | 58 | STEP EDIT | 68 | TAP TEMPO (d) |
+| 43-45 | 7, 8, 9 | 59 | EDIT LOOP | 69 | COUNT IN |
+| 46 | SOFT KEY 1 | 5A | MIDI | 6A, 62, 6B, 6C | ← ↑ ↓ → (d) |
+| 47 | PAD BANK (d) | 5B | OTHER | 6D | MAIN SCREEN |
+| 48 | SOFT KEY 2 | 5C | WAIT FOR | 6E, 65 | − y + (d) |
+| 49 | SOFT KEY 4 | 5D | . (d) | 6F, 70 | <<, < |
+| 4A | SOFT KEY 3 | 5E | 0 | 71 | LOCATE |
+| 4B-4D | 4, 5, 6 | 5F | ENTER | 72, 73 | >, >> |
+| 4E | DISK | 60 | HELP (d) | 74 | REC |
+| 4F | TEMPO/SYNC | 61 | AUTO PUNCH | 75 | OVER DUB |
+| 50 | MIXER/EFFECTS | 63 | TRANSPOSE | 76 | STOP |
+| 51 | PROGRAM/SOUNDS | 64 | SIMUL SEQ | 77, 78 | PLAY, PLAY START (d: orden) |
+| 52 | SONG | 79 | ASSIGN (Note Variation) | 53 | sin uso |
+
+## Dónde se usa
+
+- **Emulador MAME** (`overlay/src/mame/akai/mpc3000.cpp`, `panel_scan_tick`): si falta la ROM IC602, el 78C10 se detiene y el panel se emula enviando estos mensajes bit a bit al TE7774.
+- **MPC3000 Studio (JUCE)** (`Source/MPC3000PanelController.*`): genera el mismo flujo de bytes desde el ratón, el teclado y el MIDI. `tests/PanelControllerTests.cpp` lo comprueba byte a byte.

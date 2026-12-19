@@ -2,6 +2,10 @@
 
 ## 1. Las ROMs (`roms/mpc3000/`)
 
+**Lo mínimo:** copia el archivo `MPC.SYS` de tu disquete de sistema 3.11 a `roms\mpc3000\mpc.sys`. Con eso la máquina arranca el sistema real. No hace falta ni las EPROMs ni la ROM IC602: el panel se emula (ver `PANEL.md`). Es la opción que viene por defecto.
+
+Lo que sigue solo hace falta si quieres usar las EPROMs de la máquina:
+
 Las ROMs **no vienen incluidas** porque tienen derechos de autor. Tienes que sacarlas de tu propia máquina.
 
 ```
@@ -25,7 +29,8 @@ Para comprobarlas usa `mpc3000.exe -verifyroms mpc3000`. Debe decir `romset mpc3
 
 | Versión | Comando |
 |---|---|
-| 3.12 (por defecto) | `mpc3000.exe mpc3000` |
+| MPC.SYS 3.11 del disquete (por defecto) | `mpc3000.exe mpc3000` |
+| 3.12 en EPROM | `mpc3000.exe mpc3000 -bios default` |
 | 3.50 Vailixi | `mpc3000.exe mpc3000 -bios vailixi` |
 | 3.11 | `mpc3000.exe mpc3000 -bios v311` |
 | 3.10 | `mpc3000.exe mpc3000 -bios v310` |

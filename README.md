@@ -2,7 +2,12 @@
 
 Un build dedicado de la **Akai / Roger Linn MPC3000** que usa el driver oficial de MAME (`src/mame/akai/mpc3000.cpp`), con algunos arreglos encima. Compila **solo** esta máquina y sus chips con `SOURCES=src/mame/akai/mpc3000.cpp`: tarda minutos, no horas.
 
-**Las ROMs no se incluyen ni se subirán nunca.** Cómo ponerlas: [docs/GUIA.md](docs/GUIA.md).
+Contiene dos cosas:
+
+1. **El emulador MAME de la MPC3000.** Ya arranca el sistema operativo 3.11 real a partir del archivo `MPC.SYS` del disquete, **sin las EPROMs y sin la ROM del panel IC602**: el panel se emula con el protocolo sacado del propio sistema ([docs/PANEL.md](docs/PANEL.md)).
+2. **MPC3000 Studio (VST3 + Standalone, JUCE 8).** Es el panel completo (pantalla de 240x64, pads, rueda, slider, LEDs) con un controlador que genera el mismo flujo de bytes que la ROM IC602. Por ahora lleva un motor de pruebas; el núcleo emulado se conectará ahí.
+
+**Las ROMs y `MPC.SYS` no se incluyen ni se subirán nunca.** Cómo ponerlas: [docs/GUIA.md](docs/GUIA.md).
 
 ## Cómo funciona
 
@@ -26,10 +31,14 @@ cd mame && make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j8
 | 1 | El slider Note Variation estaba conectado encima de AN3 (velocity de pads) por un error de copia, y AN4 no se leía nunca. | Conectado a AN4. |
 | 2 | El slider solo se actualizaba al salir de 0. | Se actualiza siempre, escalado de 0-100 a 0-255. |
 | 3 | Solo estaban conectados MIDI IN 1 y OUT 1. | Añadidos MIDI IN 2 (RXD2) y MIDI OUT 2-4 (TXD2-4 del TE7774). |
+| 4 | Sin EPROMs no arrancaba. | BIOS `mpcsys`: carga `MPC.SYS` (programa MZ reubicable) en el segmento lógico 0x7000, como el cargador de la máquina. Además programa las páginas del V53 (RAM y la NVRAM en 0xF4000) y coloca los periféricos internos en 0xC000. |
+| 5 | Sin la ROM IC602 el panel no funcionaba. | Panel emulado: envía al TE7774 los mismos mensajes serie que manda el 78C10. |
+| 6 | El LC7981 necesitaba `hd61830.bin`, que no se distribuye. | Si falta, se usa una fuente 5x7 propia (la de X11, de dominio público). |
+| 7 | MB89352 (SCSI): tras un *select timeout* la línea SEL se quedaba puesta y el sistema se colgaba en "Searching SCSI". | Un reset del bus (o RESET AND DISABLE) suelta todas las líneas. |
 
 ## Pendiente (en orden)
 
-1. **Timing del secuenciador:** `set_tclk(4'000'000)` está puesto a mano (FIXME en MAME). En la máquina real, el reloj de los timers (DAWCK) sale del DSP. Hay que medir con las ROMs reales el reloj de 96 PPQN y el swing contra el tempo antes de cambiarlo.
+1. **Timing del secuenciador:** ya está claro en el código del sistema. El pulso de 96 PPQN usa el temporizador 1 del V53 con reloj interno de 2 MHz, recargado con 12.500.000 / (tempo × 10) y con el resto acumulado en cada pulso, así que no depende de TCLK. TCLK (DAWCK) solo alimenta al temporizador 2, que el sistema usa para retardos (44 cuentas = 1 ms, o sea 44,1 kHz). Falta poner `set_tclk(44100)` y medir el tempo contra el reloj.
 2. **Velocity de los pads físicos (AN0-AN3):** ahora devuelven siempre 0xFF. Esto no afecta a la velocity que llega por MIDI.
 3. **DSP L7A1045:** comparar la interpolación y el filtro contra grabaciones de una máquina real.
 4. **TE7774:** sus registros están deducidos, no documentados. Hay que comprobar la recepción MIDI con el OS 3.12 y el 3.50.

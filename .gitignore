@@ -11,3 +11,14 @@
 !dist/roms/mpc3000/LEEME.txt
 /mame/
 /build/
+
+# C++ / CMake
+/build*/
+/out/
+CMakeUserPresets.json
+.vs/
+*.user
+# Carpetas locales de referencia (ROMs, disquetes del sistema): nunca al repositorio
+local_roms/
+*.sys
+*.SYS

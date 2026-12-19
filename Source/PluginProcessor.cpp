@@ -1,0 +1,382 @@
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
+#include "LcdFont5x7.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace mpc3000
+{
+namespace
+{
+    constexpr const char* kTcNames[] = { "OFF", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T" };
+    constexpr int kNumTc = 7;
+    constexpr const char* kCurveNames[] = { "LINEAR", "LOG", "EXP", "FIXED 127" };
+    constexpr const char* kSliderNames[] = { "TUNE", "DECAY", "ATTACK", "FILTER" };
+    constexpr const char* kLevelNames[] = { "VELOCITY", "TUNE", "DECAY", "FILTER" };
+    enum Field { FTempo, FSwing, FTc, FCountIn, FCurve, FSlider, FLevels, FNumFields };
+
+    juce::String padName (int pad)
+    {
+        return juce::String::charToString (juce::juce_wchar ('A' + pad / kPadsPerBank))
+             + juce::String (pad % kPadsPerBank + 1).paddedLeft ('0', 2);
+    }
+}
+
+//==============================================================================
+void LcdFrame::text (int col, int row, std::string_view s, bool invert) noexcept
+{
+    for (size_t i = 0; i < s.size() && col + (int) i < kLcdCols; ++i)
+    {
+        const int c = (unsigned char) s[i];
+        const auto& g = kFont5x7[(c >= 32 && c < 127) ? c - 32 : 0];
+        const int x0 = (col + (int) i) * 6, y0 = row * 8;
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 6; ++x)
+            {
+                const bool on = (y < 7 && x < 5) && ((g[y] >> (4 - x)) & 1);
+                set (x0 + x, y0 + y, on != invert);
+            }
+    }
+}
+
+//==============================================================================
+MPC3000AudioProcessor::MPC3000AudioProcessor()
+    : AudioProcessor (BusesProperties().withOutput ("Stereo", juce::AudioChannelSet::stereo(), true))
+{
+}
+
+bool MPC3000AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+{
+    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+}
+
+void MPC3000AudioProcessor::prepareToPlay (double sampleRate, int)
+{
+    sr = sampleRate > 0 ? sampleRate : 44100.0;
+    for (auto& v : voices)
+        v.active = false;
+}
+
+//==============================================================================
+void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
+{
+    juce::ScopedNoDenormals noDenormals;
+    buffer.clear();
+
+    // MIDI del controlador (MPK mini, etc.)
+    for (const auto meta : midi)
+    {
+        const auto m = meta.getMessage();
+        if (m.isNoteOn())                 controller.midiNoteOn (m.getNoteNumber(), m.getVelocity());
+        else if (m.isNoteOff())           controller.midiNoteOff (m.getNoteNumber());
+        else if (m.isAftertouch())        controller.midiPolyPressure (m.getNoteNumber(), m.getAfterTouchValue());
+        else if (m.isChannelPressure())   controller.midiChannelPressure (m.getChannelPressureValue());
+        else if (m.isController())        controller.midiController (m.getControllerNumber(), m.getControllerValue());
+    }
+    midi.clear();
+
+    PanelEvent e;
+    while (controller.popEvent (e))
+        handleEvent (e);
+
+    // Sin nucleo emulado todavia: los bytes del protocolo del panel se descartan aqui.
+    uint8_t b;
+    while (controller.popPanelByte (b)) {}
+
+    const int n = buffer.getNumSamples();
+    auto* l = buffer.getWritePointer (0);
+    auto* r = buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : l;
+    renderVoices (l, r, n);
+    advanceTransport (n);
+
+    // metronomo
+    if (clickAmp > 0.0001f)
+        for (int i = 0; i < n; ++i)
+        {
+            const float s = std::sin (clickPhase) * clickAmp;
+            clickPhase += juce::MathConstants<float>::twoPi * clickFreq / (float) sr;
+            clickAmp *= 0.9985f;
+            l[i] += s; if (r != l) r[i] += s;
+        }
+
+    sampleClock += (uint64_t) n;
+
+    controller.setLed (Led::Play, playing.load());
+    controller.setLed (Led::Rec, recording.load());
+    controller.setLed (Led::Overdub, overdubbing.load());
+    controller.setLed (Led::CountIn, countIn.load());
+}
+
+void MPC3000AudioProcessor::advanceTransport (int n)
+{
+    if (! playing.load())
+        return;
+    const double tempo = tempo10.load() / 10.0;
+    const double ticksPerSample = tempo * kPpqn / 60.0 / sr;
+    const int64_t before = tickPos.load();
+    tickFrac += ticksPerSample * n;
+    const auto whole = (int64_t) tickFrac;
+    tickFrac -= (double) whole;
+    const int64_t after = before + whole;
+    tickPos.store (after);
+    beatPhaseValue.store (float ((after % kPpqn) + tickFrac) / (float) kPpqn);
+    if (after / kPpqn != before / kPpqn)
+    {
+        const bool downbeat = (after / kPpqn) % 4 == 0;
+        clickFreq = downbeat ? 1600.0f : 1000.0f;
+        clickAmp = downbeat ? 0.35f : 0.22f;
+        clickPhase = 0;
+    }
+}
+
+//==============================================================================
+void MPC3000AudioProcessor::handleEvent (const PanelEvent& e)
+{
+    using T = PanelEvent::Type;
+    switch (e.type)
+    {
+        case T::PadDown:
+            lastPad.store (e.a);
+            lastVel.store (e.b);
+            hits.fetch_add (1);
+            startVoice (e.a, e.b, e.level);
+            break;
+        case T::PadUp:
+        case T::PadPressure:
+            break;
+        case T::Wheel:
+            editField (e.b);
+            break;
+        case T::Slider:
+            sliderNow.store (e.b);
+            break;
+        case T::ButtonUp:
+            break;
+        case T::ButtonDown:
+        {
+            const auto b = static_cast<Button> (e.a);
+            switch (b)
+            {
+                case Button::Play:
+                case Button::PlayStart:
+                    if (b == Button::PlayStart) { tickPos.store (0); tickFrac = 0; }
+                    recording.store (controller.buttonHeld (Button::Rec));
+                    overdubbing.store (controller.buttonHeld (Button::Overdub));
+                    playing.store (true);
+                    break;
+                case Button::Stop:
+                    playing.store (false); recording.store (false); overdubbing.store (false);
+                    break;
+                case Button::Rec:     if (playing.load()) recording.store (! recording.load()); break;
+                case Button::Overdub: if (playing.load()) overdubbing.store (! overdubbing.load()); break;
+                case Button::CountIn: countIn.store (! countIn.load()); break;
+                case Button::TapTempo: tapTempo(); break;
+                case Button::RewindBar:   tickPos.store (std::max<int64_t> (0, (tickPos.load() / (kPpqn * 4) - 1) * kPpqn * 4)); break;
+                case Button::ForwardBar:  tickPos.store ((tickPos.load() / (kPpqn * 4) + 1) * kPpqn * 4); break;
+                case Button::RewindStep:  tickPos.store (std::max<int64_t> (0, tickPos.load() - kPpqn)); break;
+                case Button::ForwardStep: tickPos.store (tickPos.load() + kPpqn); break;
+                case Button::Locate:      tickPos.store (0); break;
+                case Button::Left:  case Button::Up:    moveCursor (-1); break;
+                case Button::Right: case Button::Down:  moveCursor (+1); break;
+                case Button::Plus:  editField (+1); break;
+                case Button::Minus: editField (-1); break;
+                case Button::Soft1: cursorField.store (FTempo); break;
+                case Button::Soft2: cursorField.store (FSwing); break;
+                case Button::Soft3: cursorField.store (FTc); break;
+                case Button::Soft4: cursorField.store (FCurve); break;
+                default: break;
+            }
+            break;
+        }
+    }
+}
+
+void MPC3000AudioProcessor::moveCursor (int delta)
+{
+    cursorField.store ((cursorField.load() + delta + FNumFields) % FNumFields);
+}
+
+void MPC3000AudioProcessor::editField (int delta)
+{
+    switch (cursorField.load())
+    {
+        case FTempo:   tempo10.store (juce::jlimit (300, 3000, tempo10.load() + delta * (controller.isShiftHeld() ? 1 : 10))); break;
+        case FSwing:   swing.store (juce::jlimit (50, 75, swing.load() + delta)); break;
+        case FTc:      timingCorrect.store (juce::jlimit (0, kNumTc - 1, timingCorrect.load() + delta)); break;
+        case FCountIn: countIn.store (delta > 0); break;
+        case FCurve:   controller.velocityCurve.store (static_cast<VelocityCurve> (juce::jlimit (0, 3, (int) controller.velocityCurve.load() + delta))); break;
+        case FSlider:  controller.sliderTarget.store (static_cast<SliderTarget> (juce::jlimit (0, 3, (int) controller.sliderTarget.load() + delta))); break;
+        case FLevels:  controller.sixteenLevelsParam.store (static_cast<SixteenLevelsParam> (juce::jlimit (0, 3, (int) controller.sixteenLevelsParam.load() + delta))); break;
+        default: break;
+    }
+}
+
+void MPC3000AudioProcessor::tapTempo()
+{
+    const auto now = (int64_t) sampleClock;
+    if (lastTapSample >= 0)
+    {
+        const double secs = double (now - lastTapSample) / sr;
+        if (secs > 0.2 && secs < 2.0)
+            tempo10.store (juce::jlimit (300, 3000, (int) std::lround (600.0 / secs)));
+    }
+    lastTapSample = now;
+}
+
+//==============================================================================
+// Motor de pruebas: una bateria sencilla para oir los pads mientras se conecta el nucleo emulado.
+void MPC3000AudioProcessor::startVoice (int pad, int velocity, int level)
+{
+    Voice* v = &voices[0];
+    for (auto& cand : voices)
+        if (! cand.active) { v = &cand; break; }
+
+    const int kind = pad % kPadsPerBank;
+    const float vel = juce::jlimit (0.0f, 1.0f, velocity / 127.0f);
+    v->active = true;
+    v->pad = pad;
+    v->amp = 0.55f * vel;
+    v->phase = 0;
+    v->hp = 0;
+    v->pan = 0.5f + 0.35f * float ((kind % 4) - 1.5f) / 1.5f;
+    v->seed = 22222u + (uint32_t) pad * 7919u;
+
+    // familias: 0-1 bombo, 2-3 caja, 4-7 charles/platos, 8-15 toms y percusion
+    float base = 0, decaySec = 0.3f;
+    if (kind < 2)       { base = 55.0f + kind * 10; v->freqEnd = 42; decaySec = 0.45f; v->noiseMix = 0.05f; v->toneMix = 1; }
+    else if (kind < 4)  { base = 190.0f + kind * 15; v->freqEnd = base * 0.8f; decaySec = 0.22f; v->noiseMix = 0.75f; v->toneMix = 0.5f; }
+    else if (kind < 8)  { base = 8000.0f; v->freqEnd = base; decaySec = (kind == 5 ? 0.45f : kind > 5 ? 0.9f : 0.07f); v->noiseMix = 1; v->toneMix = 0; }
+    else                { base = 90.0f + (kind - 8) * 28.0f; v->freqEnd = base * 0.7f; decaySec = 0.35f; v->noiseMix = 0.1f; v->toneMix = 1; }
+
+    // Slider Note Variation y 16 LEVELS
+    float semis = 0, decayMul = 1;
+    const int sl = sliderNow.load();
+    if (controller.isSixteenLevels())
+    {
+        const auto p = controller.sixteenLevelsParam.load();
+        if (p == SixteenLevelsParam::Tune)  semis = float (level - 8);
+        if (p == SixteenLevelsParam::Decay) decayMul = 0.25f + level / 8.0f;
+    }
+    else
+    {
+        const auto t = controller.sliderTarget.load();
+        if (t == SliderTarget::Tune)  semis = (sl - 64) * 12.0f / 64.0f;
+        if (t == SliderTarget::Decay) decayMul = 0.25f + sl / 64.0f;
+    }
+    const float ratio = std::pow (2.0f, semis / 12.0f);
+    v->freq = base * ratio;
+    v->freqEnd *= ratio;
+    v->decay = std::exp (-1.0f / float (decaySec * decayMul * sr));
+    v->sweep = std::exp (std::log (v->freqEnd / std::max (1.0f, v->freq)) / float (0.05 * sr));
+}
+
+void MPC3000AudioProcessor::renderVoices (float* l, float* r, int n)
+{
+    for (auto& v : voices)
+    {
+        if (! v.active)
+            continue;
+        for (int i = 0; i < n; ++i)
+        {
+            v.seed = v.seed * 1664525u + 1013904223u;
+            const float noise = float ((int32_t) v.seed) / 2147483648.0f;
+            const float hpNoise = noise - v.lastNoise;   // ruido brillante para platos
+            v.lastNoise = noise;
+            const float tone = std::sin (v.phase);
+            v.phase += juce::MathConstants<float>::twoPi * v.freq / (float) sr;
+            if (v.phase > juce::MathConstants<float>::twoPi) v.phase -= juce::MathConstants<float>::twoPi;
+            if (v.freq > v.freqEnd) v.freq *= v.sweep;
+            const float s = (tone * v.toneMix + (v.toneMix > 0 ? noise : hpNoise) * v.noiseMix) * v.amp;
+            l[i] += s * (1.0f - v.pan);
+            if (r != l) r[i] += s * v.pan;
+            v.amp *= v.decay;
+        }
+        if (v.amp < 0.0005f)
+            v.active = false;
+    }
+}
+
+//==============================================================================
+void MPC3000AudioProcessor::renderScreen (LcdFrame& f) const
+{
+    f.clear();
+    char buf[64];
+    const int field = cursorField.load();
+    auto fieldText = [&] (int col, int row, const char* label, const juce::String& value, int id)
+    {
+        f.text (col, row, label);
+        f.text (col + (int) std::strlen (label), row, value.toStdString(), field == id);
+    };
+
+    const int64_t t = tickPos.load();
+    const int bar = int (t / (kPpqn * 4)) + 1, beat = int ((t / kPpqn) % 4) + 1, tick = int (t % kPpqn);
+    std::snprintf (buf, sizeof buf, "Seq: 1-(unused)          Now:%03d.%02d.%02d", bar, beat, tick);
+    f.text (0, 0, buf);
+
+    const int tp = tempo10.load();
+    fieldText (0, 1, "Tempo:", juce::String (tp / 10) + "." + juce::String (tp % 10), FTempo);
+    fieldText (13, 1, "Swing:", juce::String (swing.load()) + "%", FSwing);
+    fieldText (25, 1, "Tc:", kTcNames[timingCorrect.load()], FTc);
+
+    const char* status = recording.load() ? "RECORDING" : overdubbing.load() ? "OVER DUB" : playing.load() ? "PLAYING" : "STOPPED";
+    std::snprintf (buf, sizeof buf, "Trk: 1-Pad bank %c   Status:%s", 'A' + controller.currentBank(), status);
+    f.text (0, 2, buf);
+    fieldText (0, 3, "Count in:", countIn.load() ? "ON " : "OFF", FCountIn);
+
+    const int lp = lastPad.load();
+    std::snprintf (buf, sizeof buf, "Pad:%s  Vel:%3d  Slider:%3d",
+                   padName (lp).toRawUTF8(), lastVel.load(), controller.sliderValue());
+    f.text (0, 4, buf);
+    fieldText (0, 5, "Curve:", kCurveNames[(int) controller.velocityCurve.load()], FCurve);
+    fieldText (18, 5, "Slider->", kSliderNames[(int) controller.sliderTarget.load()], FSlider);
+    fieldText (0, 6, "16 Levels:", kLevelNames[(int) controller.sixteenLevelsParam.load()], FLevels);
+    f.text (21, 6, controller.isFullLevel() ? "FULL LEVEL" : controller.isSixteenLevels() ? "16 LEVELS" : "");
+
+    // etiquetas de las teclas F1-F4 (fila inferior, en inverso)
+    const char* soft[] = { " TEMPO  ", " SWING  ", " T.CORR ", " CURVE  " };
+    for (int i = 0; i < 4; ++i)
+        f.text (1 + i * 10, 7, soft[i], true);
+}
+
+//==============================================================================
+void MPC3000AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
+{
+    juce::ValueTree s ("MPC3000Studio");
+    s.setProperty ("tempo10", tempo10.load(), nullptr);
+    s.setProperty ("swing", swing.load(), nullptr);
+    s.setProperty ("tc", timingCorrect.load(), nullptr);
+    s.setProperty ("countIn", countIn.load(), nullptr);
+    s.setProperty ("curve", (int) controller.velocityCurve.load(), nullptr);
+    s.setProperty ("sliderTarget", (int) controller.sliderTarget.load(), nullptr);
+    s.setProperty ("levels", (int) controller.sixteenLevelsParam.load(), nullptr);
+    juce::MemoryOutputStream out (destData, false);
+    s.writeToStream (out);
+}
+
+void MPC3000AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
+{
+    const auto s = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
+    if (! s.isValid())
+        return;
+    tempo10.store (juce::jlimit (300, 3000, (int) s.getProperty ("tempo10", 900)));
+    swing.store (juce::jlimit (50, 75, (int) s.getProperty ("swing", 50)));
+    timingCorrect.store (juce::jlimit (0, kNumTc - 1, (int) s.getProperty ("tc", 3)));
+    countIn.store ((bool) s.getProperty ("countIn", true));
+    controller.velocityCurve.store (static_cast<VelocityCurve> (juce::jlimit (0, 3, (int) s.getProperty ("curve", 0))));
+    controller.sliderTarget.store (static_cast<SliderTarget> (juce::jlimit (0, 3, (int) s.getProperty ("sliderTarget", 0))));
+    controller.sixteenLevelsParam.store (static_cast<SixteenLevelsParam> (juce::jlimit (0, 3, (int) s.getProperty ("levels", 0))));
+}
+
+juce::AudioProcessorEditor* MPC3000AudioProcessor::createEditor()
+{
+    return new MPC3000Editor (*this);
+}
+
+} // namespace mpc3000
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new mpc3000::MPC3000AudioProcessor();
+}

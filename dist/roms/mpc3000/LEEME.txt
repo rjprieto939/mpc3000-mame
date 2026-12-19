@@ -1,12 +1,14 @@
-Pon aqui las ROMs de TU MPC3000 (no se incluyen: tienen derechos de autor).
+Pon aqui los archivos de TU MPC3000. No se incluyen porque tienen derechos de autor.
 
-Puedes dejar los archivos sueltos en esta carpeta o un zip llamado mpc3000.zip en la carpeta roms\.
-Necesitas la ROM del panel y al menos UN sistema operativo:
+FORMA MAS SENCILLA (sin EPROMs y sin la ROM del panel):
+  mpc.sys   <- el archivo MPC.SYS del disquete de sistema 3.11, renombrado en minusculas.
+  Con solo este archivo, la MPC3000 arranca el sistema 3.11 real. El panel (botones, pads, rueda
+  y slider) se emula sin la ROM IC602.
 
-  Panel (obligatoria):  mp3000__op_v1.0.am27c256__id0110.ic602.bin
-  OS 3.12 (por defecto): mpc312ls.bin + mpc312ms.bin
-  OS 3.50 Vailixi:       "3.50 vailixi lse.bin" + "3.50 vailixi mso.bin"
-  OS 3.11:               mpc311ls.bin + mpc311ms.bin
-  OS 3.10:               mpc3000__ls__v3.10.am27c020__id0197.ic13_ls.bin + mpc3000__ms__v3.10.am27c020__id0197.ic14_ms.bin
+CON LAS EPROMs DE LA MAQUINA (opcional):
+  mp3000__op_v1.0.am27c256__id0110.ic602.bin   ROM del panel (si esta, se usa la real)
+  OS 3.12: mpc312ls.bin + mpc312ms.bin              -> mpc3000.exe mpc3000 -bios default
+  OS 3.50: "3.50 vailixi lse.bin" + "3.50 vailixi mso.bin" -> -bios vailixi
+  OS 3.11: mpc311ls.bin + mpc311ms.bin              -> -bios v311
 
 Comprobar:  mpc3000.exe -verifyroms mpc3000

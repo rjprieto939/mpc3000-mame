@@ -78,6 +78,7 @@ MPCs on other hardware:
 #include "emu.h"
 
 #include <algorithm>
+#include <deque>
 
 #include "bus/midi/midi.h"
 #include "bus/nscsi/devices.h"
@@ -194,12 +195,36 @@ private:
 
 	TIMER_DEVICE_CALLBACK_MEMBER(dial_timer_tick);
 
+	// ---- mpc3000-mame: arranque desde MPC.SYS y panel HLE (sustituye la ROM IC602) ----
+	TIMER_CALLBACK_MEMBER(boot_mpcsys);
+	TIMER_CALLBACK_MEMBER(panel_bit_tick);
+	TIMER_CALLBACK_MEMBER(panel_scan_tick);
+	bool load_mpcsys();
+	void panel_send(uint8_t status, uint8_t d1, uint8_t d2);
+	emu_timer *m_boot_timer = nullptr;
+	emu_timer *m_panel_bit_timer = nullptr;
+	emu_timer *m_panel_scan_timer = nullptr;
+	bool m_boot_from_mpcsys = false;
+	bool m_panel_hle = false;
+	std::deque<uint8_t> m_panel_tx;
+	uint16_t m_panel_shift = 0;
+	int m_panel_bits = 0;
+	uint8_t m_panel_keys_prev[8]{};
+	uint8_t m_panel_pads_prev[4]{};
+	int m_panel_dial_prev = 0;
+	int m_panel_slider_sent = -1;
+	uint32_t m_mpcsys_entry = 0;
+	uint16_t m_mpcsys_ss = 0, m_mpcsys_sp = 0;
+
 	uint8_t m_key_scan_row, m_drum_scan_row, m_variation_slider;
 	int m_last_dial, m_count_dial, m_quadrature_phase;
 };
 
 void mpc3000_state::machine_start()
 {
+	m_boot_timer = timer_alloc(FUNC(mpc3000_state::boot_mpcsys), this);
+	m_panel_bit_timer = timer_alloc(FUNC(mpc3000_state::panel_bit_tick), this);
+	m_panel_scan_timer = timer_alloc(FUNC(mpc3000_state::panel_scan_tick), this);
 	save_item(NAME(m_key_scan_row));
 	save_item(NAME(m_drum_scan_row));
 	save_item(NAME(m_variation_slider));
@@ -210,6 +235,190 @@ void mpc3000_state::machine_start()
 
 void mpc3000_state::machine_reset()
 {
+	// BIOS 4 ("mpcsys"): no hay EPROMs del sistema; se carga MPC.SYS como lo hace el cargador de la
+	// maquina real (programa MZ reubicable en el segmento logico 0x7000) y se arranca ahi.
+	m_boot_from_mpcsys = (system_bios() == 5);
+	if (m_boot_from_mpcsys)
+	{
+		m_maincpu->set_input_line(INPUT_LINE_HALT, ASSERT_LINE);
+		m_boot_timer->adjust(attotime::zero);
+	}
+
+	// Sin la ROM IC602 el uPD78C10 no tiene programa: se detiene y el panel lo emula panel_scan_tick,
+	// que envia al TE7774 los mismos mensajes serie (31250 baudios) que manda el procesador del panel.
+	const uint8_t *sub = memregion("subcpu")->base();
+	m_panel_hle = std::all_of(sub, sub + 0x8000, [] (uint8_t b) { return b == 0x00 || b == 0xff; });
+	logerror("panel: %s\n", m_panel_hle ? "emulado (sin ROM IC602)" : "ROM IC602 presente");
+	m_panel_tx.clear();
+	m_panel_bits = 0;
+	m_panel_dial_prev = m_dataentry->read();
+	m_panel_slider_sent = -1;
+	for (int i = 0; i < 8; i++) m_panel_keys_prev[i] = 0xff;
+	for (int i = 0; i < 4; i++) m_panel_pads_prev[i] = 0;
+	if (m_panel_hle)
+	{
+		m_subcpu->set_input_line(INPUT_LINE_HALT, ASSERT_LINE);
+		m_panel_bit_timer->adjust(attotime::from_hz(31250), 0, attotime::from_hz(31250));
+		m_panel_scan_timer->adjust(attotime::from_msec(2), 0, attotime::from_msec(2));
+	}
+	else
+	{
+		m_panel_bit_timer->adjust(attotime::never);
+		m_panel_scan_timer->adjust(attotime::never);
+	}
+}
+
+bool mpc3000_state::load_mpcsys()
+{
+	memory_region *rgn = memregion("mpcsys");
+	if (!rgn || rgn->bytes() < 0x40)
+		return false;
+	const uint8_t *d = rgn->base();
+	auto w = [d] (unsigned o) { return uint16_t(d[o] | (d[o + 1] << 8)); };
+	if (d[0] != 'M' || d[1] != 'Z')
+	{
+		logerror("mpcsys: no es un programa MZ\n");
+		return false;
+	}
+	const unsigned cblp = w(2), cp = w(4), crlc = w(6), hdr = w(8) * 16, lfarlc = w(0x18);
+	const unsigned total = cblp ? (cp - 1) * 512 + cblp : cp * 512;
+	if (total > rgn->bytes() || hdr >= total)
+		return false;
+	const unsigned size = total - hdr;
+	constexpr uint16_t LOAD_SEG = 0x7000;          // donde lo carga el cargador de la maquina
+	constexpr offs_t RAM_BASE = 0x300000;          // 1 MiB de RAM del V53 = todo el espacio logico
+	address_space &prog = m_maincpu->space(AS_PROGRAM);
+	const offs_t dst = RAM_BASE + (LOAD_SEG << 4);
+	for (unsigned i = 0; i < size; i++)
+		prog.write_byte(dst + i, d[hdr + i]);
+	for (unsigned r = 0; r < crlc; r++)
+	{
+		const unsigned off = w(lfarlc + r * 4), seg = w(lfarlc + r * 4 + 2);
+		const offs_t a = dst + seg * 16 + off;
+		const uint16_t v = uint16_t(prog.read_byte(a) | (prog.read_byte(a + 1) << 8)) + LOAD_SEG;
+		prog.write_byte(a, v & 0xff);
+		prog.write_byte(a + 1, v >> 8);
+	}
+	m_mpcsys_ss = w(0x0e) + LOAD_SEG;
+	m_mpcsys_sp = w(0x10);
+	m_mpcsys_entry = (uint32_t(uint16_t(w(0x16) + LOAD_SEG)) << 4) + w(0x14);
+	logerror("mpcsys: %u bytes, %u reubicaciones, entrada %05x\n", size, crlc, m_mpcsys_entry);
+	return true;
+}
+
+TIMER_CALLBACK_MEMBER(mpc3000_state::boot_mpcsys)
+{
+	if (!load_mpcsys())
+	{
+		popmessage("MPC.SYS no valido: pon roms/mpc3000/mpc.sys");
+		return;
+	}
+	address_space &io = m_maincpu->space(AS_IO);
+	// Paginas de 16 KiB del V53: espacio logico 0x00000-0xFFFFF -> RAM 0x300000-0x3FFFFF,
+	// salvo 0xF4000 (donde el sistema lee la NVRAM) -> 0x500000.
+	for (int pg = 0; pg < 64; pg++)
+		io.write_word(0xff00 + pg * 2, (pg == 0x3d) ? (0x500000 >> 14) : ((0x300000 >> 14) + pg));
+	// Perifericos internos del V53 donde los usa el sistema: DMA C000, ICU C010, SCU C020, TCU C030.
+	io.write_byte(0xfffe, 0x01);   // SCTL: registros de 8 bits consecutivos, DMA en modo uPD71071
+	io.write_byte(0xfffc, 0xc0);   // OPHA
+	io.write_byte(0xfffb, 0x00);   // DULA
+	io.write_byte(0xfffa, 0x10);   // IULA
+	io.write_byte(0xfff8, 0x20);   // SULA
+	io.write_byte(0xfff9, 0x30);   // TULA
+	io.write_byte(0xfffd, 0x0f);   // OPSEL: DMA, ICU, TCU y SCU activos
+	m_maincpu->set_state_int(NEC_XA, 1);
+	m_maincpu->set_state_int(NEC_SS, m_mpcsys_ss);
+	m_maincpu->set_state_int(NEC_SP, m_mpcsys_sp);
+	m_maincpu->set_state_int(STATE_GENPC, m_mpcsys_entry);
+	m_maincpu->set_input_line(INPUT_LINE_HALT, CLEAR_LINE);
+}
+
+void mpc3000_state::panel_send(uint8_t status, uint8_t d1, uint8_t d2)
+{
+	if (m_panel_tx.size() > 3000)
+		return;
+	m_panel_tx.push_back(status);
+	m_panel_tx.push_back(d1);
+	m_panel_tx.push_back(d2);
+}
+
+// 1 start, 8 datos (LSB primero), 1 stop: la linea TxD del 78C10 va a RxD3/RxD4 del TE7774
+TIMER_CALLBACK_MEMBER(mpc3000_state::panel_bit_tick)
+{
+	if (!m_panel_bits && !m_panel_tx.empty())
+	{
+		m_panel_shift = uint16_t(m_panel_tx.front()) << 1 | 0x200;
+		m_panel_tx.pop_front();
+		m_panel_bits = 10;
+	}
+	int bit = 1;
+	if (m_panel_bits)
+	{
+		bit = m_panel_shift & 1;
+		m_panel_shift >>= 1;
+		m_panel_bits--;
+	}
+	m_sio->rx_w<2>(bit);
+	m_sio->rx_w<3>(bit);
+}
+
+// Codigos de boton que espera el sistema (90 kk vv, kk = 0x40..0x79), por fila Y0-Y7 y bit.
+// Comprobados uno a uno con el sistema 3.11 real en pantalla (ver docs/PANEL.md).
+static const uint8_t s_panel_codes[8][8] = {
+	// b0    b1    b2    b3    b4    b5    b6    b7
+	{ 0x47, 0x40, 0x43, 0x44, 0x45, 0x4e, 0x51, 0x50 }, // Y0 PAD BANK, FULL LEVEL, 7, 8, 9, DISK, PROGRAM/SOUNDS, MIXER/EFFECTS
+	{ 0x41, 0x79, 0x4b, 0x4c, 0x4d, 0x5a, 0x52, 0x5b }, // Y1 16 LEVELS, ASSIGN, 4, 5, 6, MIDI, SONG, OTHER
+	{ 0x42, 0x00, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59 }, // Y2 AFTER, -, 1, 2, 3, SEQ EDIT, STEP EDIT, EDIT LOOP
+	{ 0x46, 0x48, 0x5e, 0x5d, 0x5f, 0x4f, 0x63, 0x64 }, // Y3 SOFT 1, SOFT 2, 0, ., ENTER, TEMPO/SYNC, TRANSPOSE, SIMUL SEQ
+	{ 0x4a, 0x49, 0x00, 0x6f, 0x70, 0x61, 0x69, 0x5c }, // Y4 SOFT 3, SOFT 4, -, <<, <, AUTO PUNCH, COUNT IN, WAIT FOR
+	{ 0x00, 0x00, 0x6e, 0x65, 0x6a, 0x62, 0x6b, 0x6c }, // Y5 -, -, -, +, LEFT, UP, DOWN, RIGHT
+	{ 0x00, 0x00, 0x00, 0x66, 0x67, 0x68, 0x6d, 0x60 }, // Y6 -, -, -, ERASE, TIMING CORRECT, TAP TEMPO, MAIN SCREEN, HELP
+	{ 0x76, 0x77, 0x78, 0x74, 0x75, 0x71, 0x72, 0x73 }, // Y7 STOP, PLAY, PLAY START, REC, OVER DUB, LOCATE, >, >>
+};
+
+TIMER_CALLBACK_MEMBER(mpc3000_state::panel_scan_tick)
+{
+	// botones
+	for (int row = 0; row < 8; row++)
+	{
+		const uint8_t now = m_keys[row]->read();
+		const uint8_t chg = now ^ m_panel_keys_prev[row];
+		for (int b = 0; b < 8 && chg; b++)
+			if (BIT(chg, b) && s_panel_codes[row][b])
+				panel_send(0x90, s_panel_codes[row][b], BIT(now, b) ? 0x00 : 0x7f);  // activo en bajo
+		m_panel_keys_prev[row] = now;
+	}
+	// pads: PB2,PB1,PB0,PB3 = columnas 1-4; bits 4-7 = filas de abajo arriba. El sistema traduce el
+	// numero de pad del panel con la tabla 0c 0d 0e 0f 08 09 0a 0b 04 05 06 07 00 01 02 03.
+	static const uint8_t col_of_port[4] = { 2, 1, 0, 3 };
+	for (int port = 0; port < 4; port++)
+	{
+		const uint8_t now = m_drums[port]->read() & 0xf0;
+		const uint8_t chg = now ^ m_panel_pads_prev[port];
+		for (int b = 4; b < 8; b++)
+			if (BIT(chg, b))
+			{
+				const int logical = (b - 4) * 4 + col_of_port[port];       // 0 = abajo a la izquierda
+				const int panelpad = (3 - (logical >> 2)) * 4 + (logical & 3);
+				panel_send(0x90, panelpad, BIT(now, b) ? 0x7f : 0x00);
+			}
+		m_panel_pads_prev[port] = now;
+	}
+	// rueda Data Entry: E0 00 00 = +1, E0 7F 7F = -1
+	const int dial = m_dataentry->read();
+	int diff = dial - m_panel_dial_prev;
+	if (diff > 0x80) diff -= 0x100;
+	if (diff < -0x80) diff += 0x100;
+	m_panel_dial_prev = dial;
+	for (; diff > 0; diff--) panel_send(0xe0, 0x00, 0x00);
+	for (; diff < 0; diff++) panel_send(0xe0, 0x7f, 0x7f);
+	// slider Note Variation (7 bits)
+	const int slider = m_variation_slider >> 1;
+	if (slider != m_panel_slider_sent)
+	{
+		panel_send(0xb0, 0x00, slider);
+		m_panel_slider_sent = slider;
+	}
 }
 
 void mpc3000_state::mpc3000_map(address_map &map)
@@ -710,7 +919,8 @@ static INPUT_PORTS_START( mpc3000 )
 INPUT_PORTS_END
 
 ROM_START( mpc3000 )
-	ROM_REGION(0x80000, "maincpu", 0)   // V53 code
+	ROM_REGION(0x80000, "maincpu", ROMREGION_ERASE00)   // V53 code
+	ROM_DEFAULT_BIOS("mpcsys") // mpc3000-mame: sin EPROMs se arranca desde MPC.SYS; con EPROMs usa -bios default
 	ROM_SYSTEM_BIOS(0, "default", "ver 3.12")
 	ROMX_LOAD( "mpc312ls.bin", 0x000000, 0x040000, CRC(d4fb6439) SHA1(555d388ed25f8b85638c325e7d9012eaa271ffa0), ROM_SKIP(1) | ROM_BIOS(0) )
 	ROMX_LOAD( "mpc312ms.bin", 0x000001, 0x040000, CRC(80ee0ab9) SHA1(b8855118d59b8f73a3af5ff2e824cdaa0a9f564a), ROM_SKIP(1) | ROM_BIOS(0) )
@@ -727,8 +937,15 @@ ROM_START( mpc3000 )
 	ROMX_LOAD( "mpc3000__ls__v3.10.am27c020__id0197.ic13_ls.bin", 0x000000, 0x040000, CRC(cbd1b3a6) SHA1(5464a57137549d9d9c47f9aafc2b89f4c0af8b31), ROM_SKIP(1) | ROM_BIOS(3) )
 	ROMX_LOAD( "mpc3000__ms__v3.10.am27c020__id0197.ic14_ms.bin", 0x000001, 0x040000, CRC(e2ba1904) SHA1(27a9f047c63964fac2b453f2317b77834490983d), ROM_SKIP(1) | ROM_BIOS(3) )
 
-	ROM_REGION(0x8000, "subcpu", 0)    // uPD78C10 panel controller code
-	ROM_LOAD( "mp3000__op_v1.0.am27c256__id0110.ic602.bin", 0x000000, 0x008000, CRC(b0b783d3) SHA1(a60016184fc07ba00dcc19ba4da60e78aceff63c) )
+	// mpc3000-mame: arranque desde el archivo del disquete de sistema (MPC.SYS 3.11), sin EPROMs
+	ROM_SYSTEM_BIOS(4, "mpcsys", "MPC.SYS (disquete de sistema)")
+
+	ROM_REGION(0x80000, "mpcsys", ROMREGION_ERASE00)
+	ROMX_LOAD( "mpc.sys", 0x000000, 459309, CRC(4c6e7100) SHA1(60be4559f5098733a3afd9a1c67a20ab54083ab7), ROM_BIOS(4) )
+
+	ROM_REGION(0x8000, "subcpu", ROMREGION_ERASE00)    // uPD78C10 panel controller code
+	// mpc3000-mame: opcional; si falta, el panel se emula (panel_scan_tick)
+	ROM_LOAD_OPTIONAL( "mp3000__op_v1.0.am27c256__id0110.ic602.bin", 0x000000, 0x008000, CRC(b0b783d3) SHA1(a60016184fc07ba00dcc19ba4da60e78aceff63c) )
 ROM_END
 
 void mpc3000_state::init_mpc3000()

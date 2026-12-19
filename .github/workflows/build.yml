@@ -1,0 +1,32 @@
+name: Build MPC3000 Studio (VST3 + Standalone)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Configurar (JUCE 8 con FetchContent)
+      run: cmake -B build -G "Visual Studio 17 2022" -A x64
+    - name: Compilar
+      run: cmake --build build --config Release --parallel --target MPC3000Studio_VST3 MPC3000Studio_Standalone PanelControllerTests
+    - name: Pruebas del panel (protocolo IC602)
+      run: '& "build/PanelControllerTests_artefacts/Release/PanelControllerTests.exe"'
+    - name: Empaquetar
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force dist | Out-Null
+        Copy-Item -Recurse "build/MPC3000Studio_artefacts/Release/VST3/MPC3000 Studio.vst3" dist/
+        Copy-Item "build/MPC3000Studio_artefacts/Release/Standalone/MPC3000 Studio.exe" dist/
+        Copy-Item docs/PANEL.md dist/LEEME-PANEL.md
+    - uses: actions/upload-artifact@v4
+      with:
+        name: MPC3000-Studio-Windows-x64
+        path: dist/
+        if-no-files-found: error
