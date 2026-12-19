@@ -51,7 +51,7 @@ struct ButtonInfo
 // Codigos 0x40-0x79: la tabla del sistema operativo convierte kk-0x40 en una funcion. verified=true:
 // comprobado en pantalla con el sistema 3.11 real; false: deducido del orden de la tabla del sistema.
 inline constexpr std::array<ButtonInfo, kNumButtons> kButtons { {
-    { Button::PadBank,       "PAD BANK",       0x47, false },
+    { Button::PadBank,       "PAD BANK",       0x60, false },
     { Button::FullLevel,     "FULL LEVEL",     0x40, true  },
     { Button::SixteenLevels, "16 LEVELS",      0x41, true  },
     { Button::After,         "AFTER",          0x42, true  },
@@ -86,8 +86,8 @@ inline constexpr std::array<ButtonInfo, kNumButtons> kButtons { {
     { Button::CountIn,       "COUNT IN",       0x69, true  },
     { Button::WaitFor,       "WAIT FOR",       0x5c, true  },
     { Button::Soft1,         "F1",             0x46, true  },
-    { Button::Soft2,         "F2",             0x48, true  },
-    { Button::Soft3,         "F3",             0x4a, true  },
+    { Button::Soft2,         "F2",             0x47, true  },
+    { Button::Soft3,         "F3",             0x48, true  },
     { Button::Soft4,         "F4",             0x49, true  },
     { Button::Left,          "<-",             0x6a, false },
     { Button::Up,            "^",              0x62, false },
@@ -97,7 +97,7 @@ inline constexpr std::array<ButtonInfo, kNumButtons> kButtons { {
     { Button::TimingCorrect, "TIMING CORRECT", 0x67, true  },
     { Button::TapTempo,      "TAP TEMPO",      0x68, false },
     { Button::MainScreen,    "MAIN SCREEN",    0x6d, true  },
-    { Button::Help,          "HELP",           0x60, false },
+    { Button::Help,          "HELP",           0x4a, true  },
     { Button::Stop,          "STOP",           0x76, true  },
     { Button::Play,          "PLAY",           0x77, false },
     { Button::PlayStart,     "PLAY START",     0x78, false },

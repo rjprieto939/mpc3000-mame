@@ -28,13 +28,13 @@ Los comprobé pulsando cada botón con el sistema 3.11 real en el emulador y mir
 | 41 | 16 LEVELS | 57 | SEQ EDIT | 67 | TIMING CORRECT |
 | 42 | AFTER | 58 | STEP EDIT | 68 | TAP TEMPO (d) |
 | 43-45 | 7, 8, 9 | 59 | EDIT LOOP | 69 | COUNT IN |
-| 46 | SOFT KEY 1 | 5A | MIDI | 6A, 62, 6B, 6C | ← ↑ ↓ → (d) |
-| 47 | PAD BANK (d) | 5B | OTHER | 6D | MAIN SCREEN |
-| 48 | SOFT KEY 2 | 5C | WAIT FOR | 6E, 65 | − y + (d) |
+| 46 | SOFT KEY 1 | 5A | MIDI | 6A, 62, 6B, 6C | ← ↑ ↓ → |
+| 47 | SOFT KEY 2 | 5B | OTHER | 6D | MAIN SCREEN |
+| 48 | SOFT KEY 3 | 5C | WAIT FOR | 6E, 65 | − y + (d) |
 | 49 | SOFT KEY 4 | 5D | . (d) | 6F, 70 | <<, < |
-| 4A | SOFT KEY 3 | 5E | 0 | 71 | LOCATE |
+| 4A | HELP (d) | 5E | 0 | 71 | LOCATE |
 | 4B-4D | 4, 5, 6 | 5F | ENTER | 72, 73 | >, >> |
-| 4E | DISK | 60 | HELP (d) | 74 | REC |
+| 4E | DISK | 60 | PAD BANK (d) | 74 | REC |
 | 4F | TEMPO/SYNC | 61 | AUTO PUNCH | 75 | OVER DUB |
 | 50 | MIXER/EFFECTS | 63 | TRANSPOSE | 76 | STOP |
 | 51 | PROGRAM/SOUNDS | 64 | SIMUL SEQ | 77, 78 | PLAY, PLAY START (d: orden) |
@@ -44,3 +44,9 @@ Los comprobé pulsando cada botón con el sistema 3.11 real en el emulador y mir
 
 - **Emulador MAME** (`overlay/src/mame/akai/mpc3000.cpp`, `panel_scan_tick`): si falta la ROM IC602, el 78C10 se detiene y el panel se emula enviando estos mensajes bit a bit al TE7774.
 - **MPC3000 Studio (JUCE)** (`Source/MPC3000PanelController.*`): genera el mismo flujo de bytes desde el ratón, el teclado y el MIDI. `tests/PanelControllerTests.cpp` lo comprueba byte a byte.
+
+### Cómo se confirmaron las teclas de función
+
+La rutina del sistema que reparte las teclas de función (en `MPC.SYS`, imagen 0x3248) compara los caracteres `x`, `y`, `z` y `u` con los números 1 a 4. Por eso SOFT KEY 1-4 son los códigos 46, 47, 48 y 49. En pantalla, F1 cambia `On:YES/NO`, F2 cambia `Solo` y F4 sube de pista. Los cursores ↑ (`^`) y ↓ (`!`) son los que usa la rutina de mover el cursor entre campos.
+
+Pendiente: PAD BANK y HELP (60 y 4A). Con el sistema arrancado, ninguno de los dos cambió el LED del banco en la prueba. El 4A deja la pantalla en «Record Ready».
