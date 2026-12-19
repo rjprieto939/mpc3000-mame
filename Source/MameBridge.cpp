@@ -124,7 +124,7 @@ bool MameBridge::start (const Settings& s, juce::String& message)
                              "-rompath", s.dataDir.getChildFile ("roms").getFullPathName(),
                              "-nvram_directory", s.dataDir.getChildFile ("nvram").getFullPathName(),
                              "-cfg_directory", s.dataDir.getChildFile ("cfg").getFullPathName(),
-                             "-video", "none", "-sound", "none", "-skip_gameinfo", "-noreadconfig" };
+                             "-video", "none", "-window", "-sound", "none", "-skip_gameinfo", "-noreadconfig" };
     if (s.floppy.existsAsFile())
         args.addArray ({ "-flop", s.floppy.getFullPathName() });
 

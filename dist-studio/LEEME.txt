@@ -14,3 +14,13 @@ MPC3000 Studio - con la MPC3000 real
   Si el DAW no activa esos buses, las salidas individuales se mezclan en el estereo.
 - MIDI: lo que manda el DAW o el controlador entra por el MIDI IN de la maquina (pads en las notas 37-100).
 - Tu MPC.SYS se copia solo a %APPDATA%\MPC3000-Studio\roms en tu computadora. No se incluye ni se distribuye.
+
+Grabar con el raton
+-------------------
+Con el raton no se pueden pulsar dos teclas a la vez, asi que REC, OVER DUB y ERASE se quedan
+hundidas al hacer clic:
+- Grabar:      clic en REC (se queda hundida) y despues clic en PLAY (o PLAY START).
+- Sobregrabar: clic en OVER DUB y despues en PLAY.
+- Borrar:      clic en ERASE (se queda hundida mientras tocas los pads); otro clic la suelta.
+- Para soltar una tecla hundida sin hacer nada: vuelve a hacer clic en ella.
+Con el teclado de la computadora: mantener F5 (REC) y pulsar Espacio (PLAY).

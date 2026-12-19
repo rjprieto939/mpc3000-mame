@@ -109,6 +109,12 @@ class PanelButton final : public juce::Component
 public:
     enum class Style { Beige, Dark, Red, BeigeLarge };
     PanelButton (MPC3000PanelController& c, Button id, Style s, juce::String faceLabel = {});
+    // Con el raton no se pueden pulsar dos teclas a la vez: REC, OVER DUB y ERASE se quedan
+    // pulsadas al hacer clic (se ven hundidas) hasta pulsar la siguiente tecla o volver a hacer clic.
+    // Asi REC y luego PLAY hace lo mismo que mantener REC y pulsar PLAY en la maquina.
+    void setLatchSlot (PanelButton** slot) noexcept { latchSlot = slot; }
+    bool isLatchable() const noexcept { return button == Button::Rec || button == Button::Overdub || button == Button::Erase; }
+    void releaseLatch();
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -121,6 +127,7 @@ private:
     Style style;
     juce::String face;
     bool down = false;
+    PanelButton** latchSlot = nullptr;
 };
 
 //==============================================================================
@@ -187,6 +194,7 @@ private:
     std::vector<Placed> placed;
     std::unique_ptr<LEDStateManager> ledManager;
     juce::TextButton coreButton;
+    PanelButton* latchedButton = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::String coreMessage;
     juce::Image artCache;

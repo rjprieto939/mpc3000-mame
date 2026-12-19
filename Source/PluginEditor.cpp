@@ -348,8 +348,44 @@ void PanelButton::paint (juce::Graphics& g)
     }
 }
 
-void PanelButton::mouseDown (const juce::MouseEvent&) { down = true; ctl.buttonDown (button); repaint(); }
-void PanelButton::mouseUp (const juce::MouseEvent&)   { down = false; ctl.buttonUp (button); repaint(); }
+void PanelButton::releaseLatch()
+{
+    if (latchSlot != nullptr && *latchSlot == this)
+        *latchSlot = nullptr;
+    down = false;
+    ctl.buttonUp (button);
+    repaint();
+}
+
+void PanelButton::mouseDown (const juce::MouseEvent&)
+{
+    if (latchSlot != nullptr && isLatchable())
+    {
+        if (*latchSlot == this) { releaseLatch(); return; }     // segundo clic: se suelta
+        if (*latchSlot != nullptr) (*latchSlot)->releaseLatch();
+        *latchSlot = this;
+        down = true;
+        ctl.buttonDown (button);
+        repaint();
+        return;
+    }
+    down = true;
+    ctl.buttonDown (button);
+    repaint();
+}
+
+void PanelButton::mouseUp (const juce::MouseEvent&)
+{
+    if (latchSlot != nullptr && isLatchable())
+        return;   // sigue pulsada
+    down = false;
+    ctl.buttonUp (button);
+    repaint();
+    // REC / OVER DUB se sueltan despues de la tecla que las acompana (PLAY, PLAY START...).
+    // ERASE se queda hasta otro clic, para poder borrar varios pads mientras suena.
+    if (latchSlot != nullptr && *latchSlot != nullptr && (*latchSlot)->button != Button::Erase)
+        (*latchSlot)->releaseLatch();
+}
 
 //==============================================================================
 void LedDot::paint (juce::Graphics& g) { ledShape (g, getLocalBounds().toFloat().reduced (getWidth() * 0.25f), lit, isGreen); }
@@ -484,6 +520,7 @@ MPC3000Editor::~MPC3000Editor()
 PanelButton& MPC3000Editor::addButton (Button b, PanelButton::Style s, float cx, float cy, float w, float h, juce::String face)
 {
     buttons.push_back (std::make_unique<PanelButton> (proc.controller, b, s, std::move (face)));
+    buttons.back()->setLatchSlot (&latchedButton);
     addAndMakeVisible (*buttons.back());
     place (*buttons.back(), R (cx, cy, w, h));
     return *buttons.back();
