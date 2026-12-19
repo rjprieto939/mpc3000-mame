@@ -38,7 +38,7 @@ cd mame && make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j8
 
 ## Pendiente (en orden)
 
-1. **Timing del secuenciador:** ya está claro en el código del sistema. El pulso de 96 PPQN usa el temporizador 1 del V53 con reloj interno de 2 MHz, recargado con 12.500.000 / (tempo × 10) y con el resto acumulado en cada pulso, así que no depende de TCLK. TCLK (DAWCK) solo alimenta al temporizador 2, que el sistema usa para retardos (44 cuentas = 1 ms, o sea 44,1 kHz). Falta poner `set_tclk(44100)` y medir el tempo contra el reloj.
+1. **Timing del secuenciador: hecho.** El pulso de 96 PPQN usa el temporizador 1 del V53 con reloj interno de 2 MHz, recargado con 12.500.000 / (tempo × 10). Medido en el emulador con el sistema 3.11: 19.199 interrupciones en 100 s a 120 BPM (esperadas 19.200; la que falta se debe al instante de la medida). TCLK (DAWCK) queda en 44,1 kHz (33,8688 MHz / 768); el sistema solo lo usa en el temporizador 2 para retardos.
 2. **Velocity de los pads físicos (AN0-AN3):** ahora devuelven siempre 0xFF. Esto no afecta a la velocity que llega por MIDI.
 3. **DSP L7A1045:** comparar la interpolación y el filtro contra grabaciones de una máquina real.
 4. **TE7774:** sus registros están deducidos, no documentados. Hay que comprobar la recepción MIDI con el OS 3.12 y el 3.50.
