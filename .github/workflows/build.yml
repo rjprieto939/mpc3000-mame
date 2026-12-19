@@ -13,7 +13,7 @@ jobs:
     steps:
     - uses: actions/checkout@v4
     - name: Configurar (JUCE 8 con FetchContent)
-      run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      run: cmake -B build -A x64
     - name: Compilar
       run: cmake --build build --config Release --parallel --target MPC3000Studio_VST3 MPC3000Studio_Standalone PanelControllerTests
     - name: Pruebas del panel (protocolo IC602)
