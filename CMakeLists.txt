@@ -32,6 +32,7 @@ juce_add_plugin(MPC3000Studio
 
 target_sources(MPC3000Studio PRIVATE
     Source/MPC3000PanelController.cpp
+    Source/MameBridge.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -58,3 +59,10 @@ target_sources(PanelControllerTests PRIVATE tests/PanelControllerTests.cpp Sourc
 target_include_directories(PanelControllerTests PRIVATE Source)
 target_compile_definitions(PanelControllerTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_link_libraries(PanelControllerTests PRIVATE juce::juce_core PUBLIC juce::juce_recommended_config_flags)
+
+# Prueba del puente con el emulador (se salta si no hay MPC3000_MAME y MPC3000_SYS)
+juce_add_console_app(BridgeTests PRODUCT_NAME "BridgeTests")
+target_sources(BridgeTests PRIVATE tests/BridgeTests.cpp Source/MameBridge.cpp Source/MPC3000PanelController.cpp)
+target_include_directories(BridgeTests PRIVATE Source)
+target_compile_definitions(BridgeTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(BridgeTests PRIVATE juce::juce_core PUBLIC juce::juce_recommended_config_flags)

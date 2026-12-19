@@ -1,0 +1,100 @@
+// MPC3000 Studio - puente con el nucleo emulado (MAME con el driver mpc3000 de este proyecto).
+//
+// El plugin abre un puerto TCP local, arranca mpc3000(.exe) con MPC3000_BRIDGE=puerto y habla con el
+// driver por ese socket (ver overlay/src/mame/akai/mpc3000.cpp). Cada mensaje es
+// [tipo][longitud 16 bits LE][datos]:
+//   plugin -> MAME  'P' bytes del panel IC602   'M' MIDI IN 1   'Q' salir
+//   MAME -> plugin  'H' hola   'A' audio 10 canales int16 44,1 kHz   'L' pantalla 240x64x1   'E' LEDs
+//
+// Hilos: la interfaz llama a start()/stop(); el hilo del puente lee y escribe el socket; el hilo de
+// audio llama a pushMidi() y readAudio(). Todo lo compartido va por colas sin bloqueo o atomicos.
+#pragma once
+
+#include "MPC3000PanelController.h"
+
+#include <juce_core/juce_core.h>
+
+#include <array>
+#include <atomic>
+#include <vector>
+
+namespace mpc3000
+{
+class MameBridge final : private juce::Thread
+{
+public:
+    static constexpr int kChannels = 10;           // L, R y salidas 1-8
+    static constexpr double kCoreRate = 44100.0;   // DAWCK del DSP: 33,8688 MHz / 768
+
+    struct Settings
+    {
+        juce::File mameExe;      // mpc3000.exe (o mpc3000 en Linux)
+        juce::File mpcSys;       // MPC.SYS del usuario (sistema 3.11)
+        juce::File floppy;       // imagen de disquete opcional (.img, .hfe...)
+        juce::File dataDir;      // carpeta propia: roms/, nvram/, cfg/
+    };
+
+    explicit MameBridge (MPC3000PanelController& controller);
+    ~MameBridge() override;
+
+    // Hilo de la interfaz. Devuelve false con un mensaje si no se puede arrancar.
+    bool start (const Settings& s, juce::String& message);
+    void stop();
+
+    enum class State { Off, Starting, Running, Failed };
+    State state() const noexcept { return currentState.load(); }
+    juce::String statusText() const;
+
+    // Pantalla (cualquier hilo). Devuelve true si hay una imagen del nucleo.
+    bool copyLcd (std::array<uint8_t, kLcdWidth * kLcdHeight / 8>& out) const;
+    uint32_t lcdSerial() const noexcept { return lcdCount.load(); }
+
+    // Hilo de audio.
+    void pushMidi (const uint8_t* data, int size) noexcept;
+    // Saca 'frames' muestras a la frecuencia del host en out[0..9] (canales del nucleo),
+    // remuestreando 44,1 kHz -> hostRate y corrigiendo la deriva con el llenado del bufer.
+    void readAudio (float* const* out, int frames, double hostRate) noexcept;
+
+    // Diagnostico (pruebas)
+    uint64_t audioFramesReceived() const noexcept { return framesIn.load(); }
+    int bufferedFrames() const noexcept { return audioFifo.getNumReady(); }
+
+    // Busca mpc3000(.exe) junto al plugin y en la carpeta de datos.
+    static juce::File findMameNear (const juce::File& dataDir);
+    static juce::File defaultDataDir();
+
+private:
+    void run() override;
+    bool sendFrame (juce::StreamingSocket& s, uint8_t type, const uint8_t* data, int len);
+    void handleFrame (uint8_t type, const uint8_t* d, int len);
+
+    MPC3000PanelController& controller;
+    std::unique_ptr<juce::StreamingSocket> listener;
+    std::unique_ptr<juce::ChildProcess> child;
+    std::atomic<State> currentState { State::Off };
+    std::atomic<bool> helloSeen { false };
+    juce::String failReason;   // solo se escribe antes de cambiar el estado a Failed
+
+    // pantalla
+    mutable juce::SpinLock lcdLock;
+    std::array<uint8_t, kLcdWidth * kLcdHeight / 8> lcd {};
+    std::atomic<uint32_t> lcdCount { 0 };
+
+    // MIDI: hilo de audio -> hilo del puente
+    SpscQueue<uint8_t, 8192> midiOut;
+
+    // audio: hilo del puente -> hilo de audio (muestras intercaladas de 10 canales)
+    static constexpr int kFifoFrames = 44100;
+    juce::AbstractFifo audioFifo { kFifoFrames };
+    std::vector<float> audioData = std::vector<float> ((size_t) kFifoFrames * kChannels);
+    std::atomic<uint64_t> framesIn { 0 };
+
+    // estado del remuestreo (solo hilo de audio)
+    double readFrac = 0.0;
+    std::array<float, kChannels> prevFrame {}, nextFrame {};
+    bool primed = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MameBridge)
+};
+
+} // namespace mpc3000

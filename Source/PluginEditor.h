@@ -168,6 +168,7 @@ private:
     struct Placed { juce::Component* comp; juce::Rectangle<float> r; };
 
     void timerCallback() override;
+    void showCoreMenu();
     PanelButton& addButton (Button b, PanelButton::Style s, float cx, float cy, float w, float h, juce::String face = {});
     LedDot& addLed (int led, float cx, float cy, bool green = false);
     void place (juce::Component& c, juce::Rectangle<float> designRect);
@@ -185,6 +186,9 @@ private:
     std::vector<std::unique_ptr<LedDot>> leds;
     std::vector<Placed> placed;
     std::unique_ptr<LEDStateManager> ledManager;
+    juce::TextButton coreButton;
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::String coreMessage;
     juce::Image artCache;
     int lastBank = -1;
     uint32_t seenHits = 0;

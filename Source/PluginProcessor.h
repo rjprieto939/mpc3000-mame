@@ -1,12 +1,15 @@
 // MPC3000 Studio - procesador (VST3 / Standalone).
 //
-// Esta primera version tiene un motor interno de pruebas (16 voces de bateria sintetizada, transporte
-// a 96 PPQN, swing y metronomo) para que el panel sea usable ya. El nucleo emulado (V53 + sistema
-// operativo real) se conectara consumiendo controller.popPanelByte() y escribiendo los LEDs y la
-// pantalla con lo que haga el sistema.
+// Dos motores:
+//  - la MPC3000 real: el emulador (MAME con el driver de este proyecto) corre el sistema 3.11 desde tu
+//    MPC.SYS; el panel le manda los bytes del protocolo IC602 y el devuelve audio (10 canales),
+//    pantalla y LEDs por el puente (MameBridge);
+//  - un motor interno de pruebas (bateria sintetizada, transporte a 96 PPQN, metronomo) para cuando
+//    no hay emulador o MPC.SYS.
 #pragma once
 
 #include "MPC3000PanelController.h"
+#include "MameBridge.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -41,7 +44,7 @@ class MPC3000AudioProcessor final : public juce::AudioProcessor
 {
 public:
     MPC3000AudioProcessor();
-    ~MPC3000AudioProcessor() override = default;
+    ~MPC3000AudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -69,7 +72,16 @@ public:
 
     //==========================================================================
     MPC3000PanelController controller;
+    MameBridge bridge { controller };
     std::atomic<float> masterGain { 0.8f };   // perilla STEREO VOLUME (0-1)
+
+    // Nucleo emulado (hilo de mensajes). Los ajustes se guardan en la carpeta de datos del usuario.
+    MameBridge::Settings coreSettings;
+    bool coreEnabled = false;
+    bool startCore (juce::String& message);
+    void stopCore();
+    void saveCoreSettings() const;
+    bool coreRunning() const noexcept { return bridge.state() == MameBridge::State::Running; }
 
     // La interfaz pide la pantalla con esto (hilo de mensajes). Solo lee atomicos.
     void renderScreen (LcdFrame& frame) const;
@@ -99,6 +111,10 @@ private:
     void moveCursor (int delta);
     void editField (int delta);
     void tapTempo();
+
+    void loadCoreSettings();
+    std::vector<std::vector<float>> coreBuf;   // 10 canales del nucleo, a la frecuencia del host
+    std::vector<float*> corePtrs;
 
     std::array<Voice, 24> voices;
     double sr = 44100.0;

@@ -456,6 +456,14 @@ MPC3000Editor::MPC3000Editor (MPC3000AudioProcessor& p)
     addLed (L (Led::Play), 797, 717, true);
     addLed (-1, 697, 478);   // metronomo, junto a DATA ENTRY
 
+    // selector de motor: la MPC3000 real (emulador + MPC.SYS) o el motor de prueba
+    coreButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff3a3d40));
+    coreButton.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffe8e4da));
+    coreButton.setTooltip ("Elige el motor: la MPC3000 real (sistema 3.11 desde tu MPC.SYS) o el motor de prueba");
+    coreButton.onClick = [this] { showCoreMenu(); };
+    addAndMakeVisible (coreButton);
+    place (coreButton, Rtl (398, 194, 598, 210));
+
     std::vector<LedDot*> raw;
     for (auto& l : leds) raw.push_back (l.get());
     ledManager = std::make_unique<LEDStateManager> (proc, raw);
@@ -504,8 +512,76 @@ void MPC3000Editor::resized()
     artCache = {};
 }
 
+void MPC3000Editor::showCoreMenu()
+{
+    auto& cs = proc.coreSettings;
+    const bool on = proc.bridge.state() != MameBridge::State::Off;
+    juce::PopupMenu m;
+    m.addSectionHeader (proc.bridge.statusText());
+    m.addItem (1, "Usar la MPC3000 real (sistema 3.11)", cs.mpcSys.existsAsFile(), on);
+    m.addItem (2, "Usar el motor de prueba", true, ! on);
+    m.addSeparator();
+    m.addItem (3, "Elegir MPC.SYS..." + (cs.mpcSys.existsAsFile() ? "  (" + cs.mpcSys.getFileName() + ")" : juce::String()));
+    m.addItem (4, "Elegir el emulador mpc3000..." + (cs.mameExe.existsAsFile() ? "  (encontrado)" : juce::String ("  (no encontrado)")));
+    m.addSeparator();
+    m.addItem (5, "Meter disquete... (reinicia la maquina)");
+    m.addItem (6, "Sacar disquete" + (cs.floppy.existsAsFile() ? "  (" + cs.floppy.getFileName() + ")" : juce::String()), cs.floppy != juce::File());
+    m.addItem (7, "Abrir la carpeta de datos");
+
+    auto restartIfOn = [this, on]
+    {
+        if (on) { proc.startCore (coreMessage); }
+        else proc.saveCoreSettings();
+    };
+    auto pick = [this] (const juce::String& title, const juce::String& patterns, std::function<void (const juce::File&)> done)
+    {
+        chooser = std::make_unique<juce::FileChooser> (title, juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), patterns);
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [done] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) done (fc.getResult()); });
+    };
+
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (coreButton),
+                     [this, pick, restartIfOn] (int r)
+    {
+        auto& c = proc.coreSettings;
+        switch (r)
+        {
+            case 1: proc.startCore (coreMessage); break;
+            case 2: proc.stopCore(); coreMessage = {}; break;
+            case 3: pick ("MPC.SYS del sistema 3.11", "*.SYS;*.sys", [this] (const juce::File& f)
+                         { proc.coreSettings.mpcSys = f; proc.startCore (coreMessage); }); break;
+            case 4: pick ("Emulador mpc3000", "mpc3000*", [this, restartIfOn] (const juce::File& f)
+                         { proc.coreSettings.mameExe = f; restartIfOn(); }); break;
+            case 5: pick ("Imagen de disquete", "*.img;*.hfe;*.dsk;*.mfi;*.td0;*.imd;*.dfi", [this, restartIfOn] (const juce::File& f)
+                         { proc.coreSettings.floppy = f; restartIfOn(); }); break;
+            case 6: c.floppy = juce::File(); restartIfOn(); break;
+            case 7: c.dataDir.createDirectory(); c.dataDir.startAsProcess(); break;
+            default: break;
+        }
+    });
+}
+
 void MPC3000Editor::timerCallback()
 {
+    // Para pruebas: MPC3000_SNAPSHOT=archivo.png[:segundos] guarda una captura de la interfaz.
+    static const auto snap = juce::SystemStats::getEnvironmentVariable ("MPC3000_SNAPSHOT", {});
+    static const auto snapAt = juce::Time::getMillisecondCounter() + (uint32_t) (1000 * juce::jmax (1, snap.fromLastOccurrenceOf (":", false, false).getIntValue()));
+    static bool snapped = false;
+    if (snap.isNotEmpty() && ! snapped && juce::Time::getMillisecondCounter() > snapAt)
+    {
+        snapped = true;
+        juce::FileOutputStream out (juce::File (snap.upToLastOccurrenceOf (":", false, false)));
+        if (out.openedOk()) { out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (createComponentSnapshot (getLocalBounds()), out); }
+    }
+
+    {
+        auto t = proc.bridge.statusText();
+        if (proc.bridge.state() == MameBridge::State::Off && coreMessage.isNotEmpty())
+            t = coreMessage;
+        t += juce::String (juce::CharPointer_UTF8 ("  \xe2\x96\xbe"));
+        if (coreButton.getButtonText() != t)
+            coreButton.setButtonText (t);
+    }
     const auto serial = proc.hitSerial();
     if (serial != seenHits)
     {

@@ -43,20 +43,89 @@ void LcdFrame::text (int col, int row, std::string_view s, bool invert) noexcept
 
 //==============================================================================
 MPC3000AudioProcessor::MPC3000AudioProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Stereo", juce::AudioChannelSet::stereo(), true))
+    : AudioProcessor (BusesProperties().withOutput ("Stereo", juce::AudioChannelSet::stereo(), true)
+                                       .withOutput ("Out 1-2", juce::AudioChannelSet::stereo(), false)
+                                       .withOutput ("Out 3-4", juce::AudioChannelSet::stereo(), false)
+                                       .withOutput ("Out 5-6", juce::AudioChannelSet::stereo(), false)
+                                       .withOutput ("Out 7-8", juce::AudioChannelSet::stereo(), false))
 {
+    loadCoreSettings();
+    if (coreEnabled)
+    {
+        juce::String msg;
+        startCore (msg);
+    }
+}
+
+MPC3000AudioProcessor::~MPC3000AudioProcessor()
+{
+    bridge.stop();
 }
 
 bool MPC3000AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
+        return false;
+    for (int i = 1; i < layouts.outputBuses.size(); ++i)
+        if (! layouts.outputBuses[i].isDisabled() && layouts.outputBuses[i] != juce::AudioChannelSet::stereo())
+            return false;
+    return true;
 }
 
-void MPC3000AudioProcessor::prepareToPlay (double sampleRate, int)
+void MPC3000AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate > 0 ? sampleRate : 44100.0;
     for (auto& v : voices)
         v.active = false;
+    const auto n = (size_t) std::max (samplesPerBlock, 4096);
+    coreBuf.assign (MameBridge::kChannels, std::vector<float> (n));
+    corePtrs.clear();
+    for (auto& c : coreBuf) corePtrs.push_back (c.data());
+}
+
+//==============================================================================
+void MPC3000AudioProcessor::loadCoreSettings()
+{
+    const auto dir = MameBridge::defaultDataDir();
+    coreSettings.dataDir = dir;
+    if (auto x = juce::parseXML (dir.getChildFile ("settings.xml")))
+    {
+        coreSettings.mameExe = juce::File (x->getStringAttribute ("mame"));
+        coreSettings.mpcSys = juce::File (x->getStringAttribute ("mpcsys"));
+        coreSettings.floppy = juce::File (x->getStringAttribute ("floppy"));
+        coreEnabled = x->getBoolAttribute ("core", false);
+    }
+    if (! coreSettings.mameExe.existsAsFile())
+        coreSettings.mameExe = MameBridge::findMameNear (dir);
+}
+
+void MPC3000AudioProcessor::saveCoreSettings() const
+{
+    juce::XmlElement x ("MPC3000STUDIO");
+    x.setAttribute ("mame", coreSettings.mameExe.getFullPathName());
+    x.setAttribute ("mpcsys", coreSettings.mpcSys.getFullPathName());
+    x.setAttribute ("floppy", coreSettings.floppy.getFullPathName());
+    x.setAttribute ("core", coreEnabled);
+    coreSettings.dataDir.createDirectory();
+    x.writeTo (coreSettings.dataDir.getChildFile ("settings.xml"));
+}
+
+bool MPC3000AudioProcessor::startCore (juce::String& message)
+{
+    if (! coreSettings.mameExe.existsAsFile())
+        coreSettings.mameExe = MameBridge::findMameNear (coreSettings.dataDir);
+    const bool ok = bridge.start (coreSettings, message);
+    if (ok) { coreEnabled = true; saveCoreSettings(); }
+    return ok;
+}
+
+void MPC3000AudioProcessor::stopCore()
+{
+    bridge.stop();
+    controller.localModel = true;
+    controller.setLeds (0);
+    coreEnabled = false;
+    saveCoreSettings();
 }
 
 //==============================================================================
@@ -64,6 +133,50 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
+
+    if (coreRunning() && ! corePtrs.empty())
+    {
+        // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
+        for (const auto meta : midi)
+            if (meta.numBytes <= 3)
+                bridge.pushMidi (meta.data, meta.numBytes);
+        midi.clear();
+        PanelEvent e;
+        while (controller.popEvent (e)) {}   // el motor de prueba no suena
+
+        const int n = buffer.getNumSamples();
+        for (int done = 0; done < n;)
+        {
+            const int chunk = std::min (n - done, (int) coreBuf[0].size());
+            bridge.readAudio (corePtrs.data(), chunk, sr);
+            auto main = getBusBuffer (buffer, false, 0);
+            main.addFrom (0, done, coreBuf[0].data(), chunk);
+            main.addFrom (1, done, coreBuf[1].data(), chunk);
+            // salidas 1-8: a su bus si el host lo activo; si no, al estereo (centradas)
+            for (int pair = 0; pair < 4; ++pair)
+            {
+                const float* a = coreBuf[(size_t) (2 + pair * 2)].data();
+                const float* b = coreBuf[(size_t) (3 + pair * 2)].data();
+                const int busIdx = 1 + pair;
+                if (busIdx < getBusCount (false) && getBus (false, busIdx)->isEnabled())
+                {
+                    auto aux = getBusBuffer (buffer, false, busIdx);
+                    aux.copyFrom (0, done, a, chunk);
+                    aux.copyFrom (1, done, b, chunk);
+                }
+                else
+                    for (const float* src : { a, b })
+                    {
+                        main.addFrom (0, done, src, chunk, 0.7071f);
+                        main.addFrom (1, done, src, chunk, 0.7071f);
+                    }
+            }
+            done += chunk;
+        }
+        const float vol = masterGain.load();
+        buffer.applyGain (vol * vol * 1.5f);
+        return;
+    }
 
     // MIDI del controlador (MPK mini, etc.)
     for (const auto meta : midi)
@@ -305,7 +418,14 @@ void MPC3000AudioProcessor::renderVoices (float* l, float* r, int n)
 //==============================================================================
 void MPC3000AudioProcessor::renderScreen (LcdFrame& f) const
 {
+    if (bridge.state() != MameBridge::State::Off && bridge.copyLcd (f.bits))
+        return;   // la pantalla del sistema real
     f.clear();
+    if (bridge.state() == MameBridge::State::Starting || bridge.state() == MameBridge::State::Failed)
+    {
+        f.text (0, 3, bridge.statusText().substring (0, kLcdCols).toStdString());
+        return;
+    }
     char buf[64];
     const int field = cursorField.load();
     auto fieldText = [&] (int col, int row, const char* label, const juce::String& value, int id)

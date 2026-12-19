@@ -60,3 +60,35 @@ jobs:
         name: MPC3000-MAME-Windows-x64
         path: MPC3000-MAME-Windows-x64/
         if-no-files-found: error
+
+  studio-bundle:
+    # MPC3000 Studio (VST3 + Standalone) con el emulador al lado: el plugin corre el sistema 3.11 real
+    needs: windows
+    runs-on: windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with:
+        name: MPC3000-MAME-Windows-x64
+        path: mame-pkg
+    - name: Configurar (JUCE 8)
+      run: cmake -B build -A x64
+    - name: Compilar
+      run: cmake --build build --config Release --parallel --target MPC3000Studio_VST3 MPC3000Studio_Standalone PanelControllerTests BridgeTests
+    - name: Pruebas del panel
+      run: '& "build/PanelControllerTests_artefacts/Release/PanelControllerTests.exe"'
+    - name: Empaquetar
+      shell: pwsh
+      run: |
+        $out = "MPC3000-Studio-Completo-Windows-x64"
+        New-Item -ItemType Directory -Force $out | Out-Null
+        Copy-Item "build/MPC3000Studio_artefacts/Release/Standalone/MPC3000 Studio.exe" $out/
+        Copy-Item -Recurse "build/MPC3000Studio_artefacts/Release/VST3/MPC3000 Studio.vst3" $out/
+        Copy-Item -Recurse mame-pkg "$out/MPC3000-MAME"
+        Copy-Item dist-studio/* $out/
+        Copy-Item docs/PANEL.md "$out/LEEME-PANEL.md"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: MPC3000-Studio-Completo-Windows-x64
+        path: MPC3000-Studio-Completo-Windows-x64/
+        if-no-files-found: error
