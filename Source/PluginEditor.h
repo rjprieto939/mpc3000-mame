@@ -1,28 +1,20 @@
-// MPC3000 Studio - interfaz: pantalla de 240x64, 16 pads, rueda Data Entry, slider Note Variation,
-// botones con LED y el gestor de LEDs.
+// MPC3000 Studio - interfaz con la distribucion de la caja original: pantalla de 240x64 en su
+// marco, 16 pads de goma, rueda Data Entry, slider Note Variation, perillas, botones con LED.
+// La marca es propia (no se copian logotipos ni firmas).
 #pragma once
 
 #include "PluginProcessor.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
 namespace mpc3000
 {
-//==============================================================================
-class MPC3000LookAndFeel final : public juce::LookAndFeel_V4
-{
-public:
-    MPC3000LookAndFeel();
-    static juce::Colour chassis()   { return juce::Colour (0xffb9b7ae); }
-    static juce::Colour chassisDk() { return juce::Colour (0xff8f8d85); }
-    static juce::Colour ink()       { return juce::Colour (0xff2b2b2b); }
-    static juce::Colour padRubber() { return juce::Colour (0xff6f6f6c); }
-    static juce::Colour ledRed()    { return juce::Colour (0xffff3b2e); }
-    static juce::Colour ledGreen()  { return juce::Colour (0xff59ff5a); }
-};
+// Coordenadas de diseno: 850 x 790 puntos (la caja completa, vista desde arriba).
+inline constexpr float kDesignW = 850.0f, kDesignH = 790.0f;
 
 //==============================================================================
 class LcdComponent final : public juce::Component, private juce::Timer
@@ -30,11 +22,13 @@ class LcdComponent final : public juce::Component, private juce::Timer
 public:
     explicit LcdComponent (MPC3000AudioProcessor& p);
     void paint (juce::Graphics&) override;
+    void setContrast (float c) { contrast = c; repaint(); }
 
 private:
     void timerCallback() override;
     MPC3000AudioProcessor& proc;
     LcdFrame frame, shown;
+    float contrast = 0.6f;
 };
 
 //==============================================================================
@@ -46,13 +40,14 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void flash (int velocity);   // respuesta visual (tambien para MIDI)
+    void flash (int velocity);
     void decay();
 
 private:
     MPC3000PanelController& ctl;
     int pad;
     float glow = 0;
+    bool pressed = false;
     juce::Point<float> downPos;
 };
 
@@ -70,53 +65,90 @@ private:
     void addAngle (float radians);
     MPC3000PanelController& ctl;
     float angle = 0, lastMouseAngle = 0, accum = 0, wheelAccum = 0;
-    static constexpr float kStep = juce::MathConstants<float>::twoPi / 48.0f;   // 48 pasos por vuelta
+    static constexpr float kStep = juce::MathConstants<float>::twoPi / 48.0f;
 };
 
 //==============================================================================
+// Slider Note Variation con su capuchon beige y escala 0-10
 class NoteVariationSlider final : public juce::Component
 {
 public:
-    explicit NoteVariationSlider (MPC3000PanelController& c);
-    void resized() override { slider.setBounds (getLocalBounds()); }
+    explicit NoteVariationSlider (MPC3000PanelController& c) : ctl (c) {}
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { mouseDrag (e); }
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
 
 private:
+    juce::Rectangle<float> track() const;
     MPC3000PanelController& ctl;
-    juce::Slider slider { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
+};
+
+//==============================================================================
+// Perilla giratoria (STEREO VOLUME, RECORD LEVEL, DISPLAY CONTRAST)
+class KnobComponent final : public juce::Component
+{
+public:
+    enum class Style { Volume, Record, Contrast };
+    KnobComponent (Style s, float initial, std::function<void (float)> onChange);
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override { startValue = value; }
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+private:
+    void set (float v);
+    Style style;
+    float value, startValue = 0;
+    std::function<void (float)> changed;
 };
 
 //==============================================================================
 class PanelButton final : public juce::Component
 {
 public:
-    PanelButton (MPC3000PanelController& c, Button id, int ledIndex = -1, bool large = false);
+    enum class Style { Beige, Dark, Red, BeigeLarge };
+    PanelButton (MPC3000PanelController& c, Button id, Style s, juce::String faceLabel = {});
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
-    void setLed (bool on) { if (on != ledOn) { ledOn = on; repaint(); } }
-    int led() const noexcept { return ledIndex; }
     Button id() const noexcept { return button; }
+    void setVisualDown (bool d) { if (d != down) { down = d; repaint(); } }
 
 private:
     MPC3000PanelController& ctl;
     Button button;
-    int ledIndex;
-    bool large, ledOn = false, down = false;
+    Style style;
+    juce::String face;
+    bool down = false;
 };
 
 //==============================================================================
-// Lee los LEDs (atomicos del motor) a 30 Hz y actualiza botones y el piloto del metronomo.
+class LedDot final : public juce::Component
+{
+public:
+    explicit LedDot (int ledIndex, bool green = false) : led (ledIndex), isGreen (green) { setInterceptsMouseClicks (false, false); }
+    void paint (juce::Graphics&) override;
+    void set (bool on) { if (on != lit) { lit = on; repaint(); } }
+    const int led;   // -1 = metronomo
+
+private:
+    bool isGreen;
+    bool lit = false;
+};
+
+//==============================================================================
+// Lee los LEDs (atomicos del motor) a 30 Hz.
 class LEDStateManager final : private juce::Timer
 {
 public:
-    LEDStateManager (MPC3000AudioProcessor& p, std::vector<PanelButton*> buttons, std::function<void (bool)> beatLed);
+    LEDStateManager (MPC3000AudioProcessor& p, std::vector<LedDot*> leds);
     ~LEDStateManager() override { stopTimer(); }
 
 private:
     void timerCallback() override;
     MPC3000AudioProcessor& proc;
-    std::vector<PanelButton*> buttons;
-    std::function<void (bool)> onBeat;
+    std::vector<LedDot*> leds;
 };
 
 //==============================================================================
@@ -133,23 +165,30 @@ public:
     bool keyStateChanged (bool isKeyDown) override;
 
 private:
+    struct Placed { juce::Component* comp; juce::Rectangle<float> r; };
+
     void timerCallback() override;
-    PanelButton& addButton (Button b, int led = -1, bool large = false);
-    juce::Rectangle<int> scaled (float x, float y, float w, float h) const;
+    PanelButton& addButton (Button b, PanelButton::Style s, float cx, float cy, float w, float h, juce::String face = {});
+    LedDot& addLed (int led, float cx, float cy, bool green = false);
+    void place (juce::Component& c, juce::Rectangle<float> designRect);
+    void renderArt (juce::Graphics&, float scale);
+    juce::Rectangle<int> toScreen (juce::Rectangle<float> r) const;
+    float scale() const { return (float) getWidth() / kDesignW; }
 
     MPC3000AudioProcessor& proc;
-    MPC3000LookAndFeel lnf;
     LcdComponent lcd;
     DataWheelComponent wheel;
     NoteVariationSlider variation;
+    std::unique_ptr<KnobComponent> volumeKnob, recordKnob, contrastKnob;
     std::vector<std::unique_ptr<PanelButton>> buttons;
     std::vector<std::unique_ptr<PadComponent>> pads;
+    std::vector<std::unique_ptr<LedDot>> leds;
+    std::vector<Placed> placed;
     std::unique_ptr<LEDStateManager> ledManager;
-    bool beatLedOn = false;
+    juce::Image artCache;
     int lastBank = -1;
-
-    // teclas del ordenador pulsadas -> pad / boton (para soltar al levantar la tecla)
-    std::vector<std::pair<int, int>> heldKeys;   // (keyCode, pad o 100+boton)
+    uint32_t seenHits = 0;
+    std::vector<std::pair<int, int>> heldKeys;   // (tecla, pad o 100+boton)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MPC3000Editor)
 };

@@ -69,6 +69,7 @@ public:
 
     //==========================================================================
     MPC3000PanelController controller;
+    std::atomic<float> masterGain { 0.8f };   // perilla STEREO VOLUME (0-1)
 
     // La interfaz pide la pantalla con esto (hilo de mensajes). Solo lee atomicos.
     void renderScreen (LcdFrame& frame) const;

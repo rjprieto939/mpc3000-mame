@@ -101,6 +101,10 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             l[i] += s; if (r != l) r[i] += s;
         }
 
+    // STEREO VOLUME: curva casi logaritmica
+    const float vol = masterGain.load();
+    buffer.applyGain (vol * vol * 1.5f);
+
     sampleClock += (uint64_t) n;
 
     controller.setLed (Led::Play, playing.load());
