@@ -5,7 +5,7 @@ Un build dedicado de la **Akai / Roger Linn MPC3000** que usa el driver oficial 
 Contiene dos cosas:
 
 1. **El emulador MAME de la MPC3000.** Ya arranca el sistema operativo 3.11 real a partir del archivo `MPC.SYS` del disquete, **sin las EPROMs y sin la ROM del panel IC602**: el panel se emula con el protocolo sacado del propio sistema ([docs/PANEL.md](docs/PANEL.md)).
-2. **MPC3000 Studio (VST3 + Standalone, JUCE 8).** Es el panel completo (pantalla de 240x64, pads, rueda, slider, LEDs) con un controlador que genera el mismo flujo de bytes que la ROM IC602. Por ahora lleva un motor de pruebas; el núcleo emulado se conectará ahí.
+2. **MPC3000 Studio (VST3 + Standalone, JUCE 8).** Es el panel completo (pantalla de 240x64, pads, rueda, slider, LEDs) con un controlador que genera el mismo flujo de bytes que la ROM IC602. Corre la **MPC3000 real**: arranca el emulador por debajo y habla con él por un puerto local (panel, pantalla, LEDs, audio de 10 canales y MIDI). Sin emulador o sin `MPC.SYS` usa un motor de pruebas.
 
 **Las ROMs y `MPC.SYS` no se incluyen ni se subirán nunca.** Cómo ponerlas: [docs/GUIA.md](docs/GUIA.md).
 
@@ -15,7 +15,7 @@ Contiene dos cosas:
 - `overlay/`: los archivos de MAME modificados. Se copian encima del código oficial.
 - `scripts/prepare.sh`: baja MAME en ese commit y aplica `overlay/`.
 - `scripts/package.sh`: arma la carpeta lista para usar.
-- `.github/workflows/build-mpc3000.yml`: compila en cada commit. En Linux compila y valida el driver; en Windows compila, valida y sube el artefacto `MPC3000-MAME-Windows-x64`.
+- `.github/workflows/build-mpc3000.yml`: compila en cada commit. En Linux compila y valida el driver; en Windows compila, valida y sube `MPC3000-MAME-Windows-x64`, y después `MPC3000-Studio-Completo-Windows-x64` (el plugin con el emulador al lado).
 
 Para compilarlo en tu máquina:
 
@@ -35,6 +35,7 @@ cd mame && make SUBTARGET=mpc3000 SOURCES=src/mame/akai/mpc3000.cpp -j8
 | 5 | Sin la ROM IC602 el panel no funcionaba. | Panel emulado: envía al TE7774 los mismos mensajes serie que manda el 78C10. |
 | 6 | El LC7981 necesitaba `hd61830.bin`, que no se distribuye. | Si falta, se usa una fuente 5x7 propia (la de X11, de dominio público). |
 | 7 | MB89352 (SCSI): tras un *select timeout* la línea SEL se quedaba puesta y el sistema se colgaba en "Searching SCSI". | Un reset del bus (o RESET AND DISABLE) suelta todas las líneas. |
+| 8 | No había forma de usar la máquina desde un plugin. | Puente con MPC3000 Studio (`MPC3000_BRIDGE=puerto`): recibe los bytes del panel IC602 y MIDI IN 1; envía las 10 salidas del DSP (sin tocarlas: un *tap* las copia), la pantalla a 1 bit y los LEDs. Si el plugin se cierra, el emulador también. |
 
 ## Pendiente (en orden)
 

@@ -43,7 +43,7 @@ Los comprobé pulsando cada botón con el sistema 3.11 real en el emulador y mir
 ## Dónde se usa
 
 - **Emulador MAME** (`overlay/src/mame/akai/mpc3000.cpp`, `panel_scan_tick`): si falta la ROM IC602, el 78C10 se detiene y el panel se emula enviando estos mensajes bit a bit al TE7774.
-- **MPC3000 Studio (JUCE)** (`Source/MPC3000PanelController.*`): genera el mismo flujo de bytes desde el ratón, el teclado y el MIDI. `tests/PanelControllerTests.cpp` lo comprueba byte a byte.
+- **MPC3000 Studio (JUCE)** (`Source/MPC3000PanelController.*`): genera el mismo flujo de bytes desde el ratón y el teclado. `tests/PanelControllerTests.cpp` lo comprueba byte a byte. `Source/MameBridge.*` lo manda al emulador por el puente; `tests/BridgeTests.cpp` arranca el emulador real y comprueba pantalla, LEDs (REC/PLAY, PAD BANK), audio y MIDI.
 
 ### Cómo se confirmaron las teclas de función
 
