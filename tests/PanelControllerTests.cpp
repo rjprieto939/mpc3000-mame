@@ -105,8 +105,10 @@ int main()
         c.padDown (3, 0.1f);
         auto ev = events (c);
         CHECK (ev.size() == 1 && ev[0].b == 127);
+        drain (c);
         c.buttonDown (Button::PadBank); c.buttonUp (Button::PadBank);
         CHECK (c.currentBank() == 1 && (c.getLeds() & ledBit (Led::BankB)));
+        CHECK ((drain (c) == std::vector<uint8_t> { 0x90, 0x5c, 0x7f, 0x90, 0x5c, 0x00 })); // 'd' en el sistema
         c.buttonDown (Button::SixteenLevels); c.buttonUp (Button::SixteenLevels);
         CHECK (c.isSixteenLevels() && ! c.isFullLevel());
         events (c);
