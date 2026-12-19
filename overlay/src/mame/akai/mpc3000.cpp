@@ -114,7 +114,69 @@ MPCs on other hardware:
 
 #include "mpc3000.lh"
 
+#include "osdfile.h"
+
+#include <cstdlib>
+
+//**************************************************************************
+//  mpc3000-mame: puente con MPC3000 Studio (VST3/Standalone)
+//
+//  Si la variable de entorno MPC3000_BRIDGE tiene un puerto, el driver se conecta a
+//  127.0.0.1:puerto y habla por ahi con el plugin. Cada mensaje es [tipo][longitud 16 bits LE][datos]:
+//    plugin -> MAME  'P' bytes del protocolo del panel IC602 (los mismos que mandaria la ROM del panel)
+//                    'Q' salir
+//    MAME -> plugin  'H' hola: version, frecuencia de muestreo (32 bits), canales
+//                    'A' audio: muestras de 16 bits intercaladas, 10 canales (L, R, salidas 1-8)
+//                    'L' pantalla: 240x64 a 1 bit por pixel (1920 bytes), solo cuando cambia
+//                    'E' LEDs: 16 bits (bit n = ledn)
+//  Si el plugin se cierra, MAME se cierra tambien.
+//**************************************************************************
+
+DECLARE_DEVICE_TYPE(MPC3000_AUDIO_TAP, mpc3000_audio_tap_device)
+
+class mpc3000_audio_tap_device : public device_t, public device_sound_interface
+{
+public:
+	mpc3000_audio_tap_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock)
+		: device_t(mconfig, MPC3000_AUDIO_TAP, tag, owner, clock)
+		, device_sound_interface(mconfig, *this)
+	{ }
+
+	static constexpr int CHANNELS = 10;
+	std::vector<int16_t> m_pending;   // muestras intercaladas aun no enviadas
+	bool m_capture = false;
+
+protected:
+	virtual void device_start() override ATTR_COLD { m_stream = stream_alloc(CHANNELS, CHANNELS, clock()); }
+
+	virtual void sound_stream_update(sound_stream &stream) override
+	{
+		const int n = stream.samples();
+		for (int ch = 0; ch < CHANNELS; ch++)
+			for (int i = 0; i < n; i++)
+				stream.put(ch, i, stream.get(ch, i));
+		if (!m_capture)
+			return;
+		if (m_pending.size() > size_t(CHANNELS) * 44100)   // nadie lee: no crecer sin limite
+			m_pending.clear();
+		const size_t base = m_pending.size();
+		m_pending.resize(base + size_t(n) * CHANNELS);
+		for (int i = 0; i < n; i++)
+			for (int ch = 0; ch < CHANNELS; ch++)
+			{
+				const float v = std::clamp(stream.get(ch, i), -1.0f, 1.0f);
+				m_pending[base + size_t(i) * CHANNELS + ch] = int16_t(v * 32767.0f);
+			}
+	}
+
+private:
+	sound_stream *m_stream = nullptr;
+};
+
+DEFINE_DEVICE_TYPE(MPC3000_AUDIO_TAP, mpc3000_audio_tap_device, "mpc3000_audio_tap", "MPC3000 audio tap (MPC3000 Studio)")
+
 namespace {
+
 
 static constexpr uint8_t BIT4 = (1 << 4);
 static constexpr uint8_t BIT5 = (1 << 5);
@@ -128,6 +190,8 @@ public:
 		, m_subcpu(*this, "subcpu")
 		, m_lcdc(*this, "lcdc")
 		, m_dsp(*this, "dsp")
+		, m_tap(*this, "audiotap")
+		, m_leds(*this, "led%u", 0U)
 		, m_mdout(*this, "mdout")
 		, m_mdout2(*this, "mdout%u", 2U)
 		, m_fdc(*this, "fdc")
@@ -155,6 +219,8 @@ private:
 	required_device<upd7810_device> m_subcpu;
 	required_device<hd61830_device> m_lcdc;
 	required_device<l7a1045_sound_device> m_dsp;
+	required_device<mpc3000_audio_tap_device> m_tap;
+	output_finder<16> m_leds;
 	required_device<midi_port_device> m_mdout;
 	required_device_array<midi_port_device, 3> m_mdout2; // MIDI OUT 2-4
 	required_device<upd72069_device> m_fdc;
@@ -213,6 +279,17 @@ private:
 	uint8_t m_panel_pads_prev[4]{};
 	int m_panel_dial_prev = 0;
 	int m_panel_slider_sent = -1;
+
+	// puente con MPC3000 Studio
+	uint32_t screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect);
+	void bridge_open();
+	void bridge_poll();
+	void bridge_send(uint8_t type, const void *data, size_t len);
+	osd_file::ptr m_bridge;
+	std::vector<uint8_t> m_bridge_in;
+	uint8_t m_lcd_bits[240 * 64 / 8]{};
+	bool m_lcd_dirty = true;
+	int m_leds_sent = -1;
 	uint32_t m_mpcsys_entry = 0;
 	uint16_t m_mpcsys_ss = 0, m_mpcsys_sp = 0;
 
@@ -225,6 +302,7 @@ void mpc3000_state::machine_start()
 	m_boot_timer = timer_alloc(FUNC(mpc3000_state::boot_mpcsys), this);
 	m_panel_bit_timer = timer_alloc(FUNC(mpc3000_state::panel_bit_tick), this);
 	m_panel_scan_timer = timer_alloc(FUNC(mpc3000_state::panel_scan_tick), this);
+	bridge_open();
 	save_item(NAME(m_key_scan_row));
 	save_item(NAME(m_drum_scan_row));
 	save_item(NAME(m_variation_slider));
@@ -378,6 +456,7 @@ static const uint8_t s_panel_codes[8][8] = {
 
 TIMER_CALLBACK_MEMBER(mpc3000_state::panel_scan_tick)
 {
+	bridge_poll();
 	// botones
 	for (int row = 0; row < 8; row++)
 	{
@@ -419,6 +498,144 @@ TIMER_CALLBACK_MEMBER(mpc3000_state::panel_scan_tick)
 		panel_send(0xb0, 0x00, slider);
 		m_panel_slider_sent = slider;
 	}
+}
+
+//-------------------------------------------------
+//  puente con MPC3000 Studio
+//-------------------------------------------------
+
+void mpc3000_state::bridge_open()
+{
+	const char *port = std::getenv("MPC3000_BRIDGE");
+	if (!port || !*port)
+		return;
+	uint64_t size;
+	std::error_condition err = osd_file::open(std::string("socket.127.0.0.1:") + port, OPEN_FLAG_READ | OPEN_FLAG_WRITE, m_bridge, size);
+	if (err || !m_bridge)
+	{
+		osd_printf_error("MPC3000 Studio: no se pudo conectar al puerto %s\n", port);
+		m_bridge.reset();
+		return;
+	}
+	m_tap->m_capture = true;
+	const uint32_t rate = 44100;
+	const uint8_t hello[6] = { 1, uint8_t(rate), uint8_t(rate >> 8), uint8_t(rate >> 16), uint8_t(rate >> 24), uint8_t(mpc3000_audio_tap_device::CHANNELS) };
+	bridge_send('H', hello, sizeof(hello));
+	osd_printf_info("MPC3000 Studio: conectado al puerto %s\n", port);
+}
+
+void mpc3000_state::bridge_send(uint8_t type, const void *data, size_t len)
+{
+	if (!m_bridge)
+		return;
+	const uint8_t *p = static_cast<const uint8_t *>(data);
+	while (true)
+	{
+		const size_t chunk = std::min<size_t>(len, 0xffff);
+		const uint8_t hdr[3] = { type, uint8_t(chunk), uint8_t(chunk >> 8) };
+		for (auto [buf, n] : { std::pair<const uint8_t *, size_t>(hdr, 3), std::pair<const uint8_t *, size_t>(p, chunk) })
+			while (n)
+			{
+				uint32_t actual = 0;
+				if (m_bridge->write(buf, 0, uint32_t(n), actual) || !actual)
+				{
+					m_bridge.reset();   // el plugin se fue
+					machine().schedule_exit();
+					return;
+				}
+				buf += actual;
+				n -= actual;
+			}
+		p += chunk;
+		len -= chunk;
+		if (!len)
+			return;
+	}
+}
+
+void mpc3000_state::bridge_poll()
+{
+	if (!m_bridge)
+		return;
+
+	// entrada: bytes del panel
+	uint8_t buf[4096];
+	for (int guard = 0; guard < 16; guard++)
+	{
+		uint32_t actual = 0;
+		const std::error_condition err = m_bridge->read(buf, 0, sizeof(buf), actual);
+		if (err)
+			break;   // sin datos (operation_would_block) u otro error temporal
+		if (!actual)
+		{
+			m_bridge.reset();   // conexion cerrada: el plugin se cerro
+			machine().schedule_exit();
+			return;
+		}
+		m_bridge_in.insert(m_bridge_in.end(), buf, buf + actual);
+	}
+	size_t pos = 0;
+	while (m_bridge_in.size() - pos >= 3)
+	{
+		const size_t len = m_bridge_in[pos + 1] | (m_bridge_in[pos + 2] << 8);
+		if (m_bridge_in.size() - pos < 3 + len)
+			break;
+		const uint8_t type = m_bridge_in[pos];
+		const uint8_t *d = &m_bridge_in[pos + 3];
+		if (type == 'P' && m_panel_hle)
+			m_panel_tx.insert(m_panel_tx.end(), d, d + len);
+		else if (type == 'Q')
+			machine().schedule_exit();
+		pos += 3 + len;
+	}
+	m_bridge_in.erase(m_bridge_in.begin(), m_bridge_in.begin() + pos);
+
+	// salida: audio, LEDs y pantalla
+	if (!m_tap->m_pending.empty())
+	{
+		bridge_send('A', m_tap->m_pending.data(), m_tap->m_pending.size() * sizeof(int16_t));
+		m_tap->m_pending.clear();
+	}
+	int leds = 0;
+	for (int i = 0; i < 16; i++)
+		if (m_leds[i])
+			leds |= 1 << i;
+	if (leds != m_leds_sent)
+	{
+		const uint8_t l[2] = { uint8_t(leds), uint8_t(leds >> 8) };
+		bridge_send('E', l, 2);
+		m_leds_sent = leds;
+	}
+	if (m_lcd_dirty)
+	{
+		bridge_send('L', m_lcd_bits, sizeof(m_lcd_bits));
+		m_lcd_dirty = false;
+	}
+}
+
+uint32_t mpc3000_state::screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect)
+{
+	const uint32_t r = m_lcdc->screen_update(screen, bitmap, cliprect);
+	if (m_bridge)
+	{
+		uint8_t bits[sizeof(m_lcd_bits)]{};
+		for (int y = cliprect.min_y; y <= std::min(cliprect.max_y, 63); y++)
+			for (int x = cliprect.min_x; x <= std::min(cliprect.max_x, 239); x++)
+				if (bitmap.pix(y, x))
+					bits[(y * 240 + x) >> 3] |= 0x80 >> (x & 7);
+		// solo la parte que se acaba de dibujar
+		for (int y = cliprect.min_y; y <= std::min(cliprect.max_y, 63); y++)
+		{
+			uint8_t *dst = &m_lcd_bits[y * 30];
+			const uint8_t *src = &bits[y * 30];
+			if (memcmp(dst, src, 30))
+			{
+				memcpy(dst, src, 30);
+				m_lcd_dirty = true;
+			}
+		}
+	}
+	return r;
 }
 
 void mpc3000_state::mpc3000_map(address_map &map)
@@ -713,7 +930,7 @@ void mpc3000_state::mpc3000(machine_config &config)
 
 	screen_device &screen(SCREEN(config, "screen").set_lcd());
 	screen.set_refresh_hz(80);
-	screen.set_screen_update("lcdc", FUNC(hd61830_device::screen_update));
+	screen.set_screen_update(FUNC(mpc3000_state::screen_update)); // mpc3000-mame: pasa por el puente
 	screen.set_size(240, 64);   //6x20, 8x8
 	screen.set_visarea(0, 240-1, 0, 64-1);
 	screen.set_palette("palette");
@@ -791,17 +1008,22 @@ void mpc3000_state::mpc3000(machine_config &config)
 	L7A1045(config, m_dsp, 33.8688_MHz_XTAL); // clock verified by schematic
 	m_dsp->set_addrmap(AS_DATA, &mpc3000_state::dsp_map);
 	m_dsp->drq_handler_cb().set(m_maincpu, FUNC(v53a_device::dreq_w<3>));
-	m_dsp->add_route(l7a1045_sound_device::L6028_LEFT, "speaker", 1.0, 0);
-	m_dsp->add_route(l7a1045_sound_device::L6028_RIGHT, "speaker", 1.0, 1);
-
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT0, "outputs", 1.0, 0);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT1, "outputs", 1.0, 1);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT2, "outputs", 1.0, 2);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT3, "outputs", 1.0, 3);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT4, "outputs", 1.0, 4);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT5, "outputs", 1.0, 5);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT6, "outputs", 1.0, 6);
-	m_dsp->add_route(l7a1045_sound_device::L6028_OUT7, "outputs", 1.0, 7);
+	// mpc3000-mame: el DSP pasa por un "tap" que copia las 10 salidas al puente sin cambiarlas
+	MPC3000_AUDIO_TAP(config, m_tap, 33.8688_MHz_XTAL / 768);
+	m_dsp->add_route(l7a1045_sound_device::L6028_LEFT, m_tap, 1.0, 0);
+	m_dsp->add_route(l7a1045_sound_device::L6028_RIGHT, m_tap, 1.0, 1);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT0, m_tap, 1.0, 2);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT1, m_tap, 1.0, 3);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT2, m_tap, 1.0, 4);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT3, m_tap, 1.0, 5);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT4, m_tap, 1.0, 6);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT5, m_tap, 1.0, 7);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT6, m_tap, 1.0, 8);
+	m_dsp->add_route(l7a1045_sound_device::L6028_OUT7, m_tap, 1.0, 9);
+	m_tap->add_route(0, "speaker", 1.0, 0);
+	m_tap->add_route(1, "speaker", 1.0, 1);
+	for (int i = 0; i < 8; i++)
+		m_tap->add_route(2 + i, "outputs", 1.0, i);
 
 	TIMER(config, "dialtimer").configure_periodic(FUNC(mpc3000_state::dial_timer_tick), attotime::from_hz(60.0));
 
