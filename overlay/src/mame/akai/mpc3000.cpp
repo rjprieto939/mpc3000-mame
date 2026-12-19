@@ -124,6 +124,7 @@ MPCs on other hardware:
 //  Si la variable de entorno MPC3000_BRIDGE tiene un puerto, el driver se conecta a
 //  127.0.0.1:puerto y habla por ahi con el plugin. Cada mensaje es [tipo][longitud 16 bits LE][datos]:
 //    plugin -> MAME  'P' bytes del protocolo del panel IC602 (los mismos que mandaria la ROM del panel)
+//                    'M' bytes MIDI para el MIDI IN 1
 //                    'Q' salir
 //    MAME -> plugin  'H' hola: version, frecuencia de muestreo (32 bits), canales
 //                    'A' audio: muestras de 16 bits intercaladas, 10 canales (L, R, salidas 1-8)
@@ -286,6 +287,11 @@ private:
 	void bridge_poll();
 	void bridge_send(uint8_t type, const void *data, size_t len);
 	osd_file::ptr m_bridge;
+	TIMER_CALLBACK_MEMBER(midi_bit_tick);
+	emu_timer *m_midi_bit_timer = nullptr;
+	std::deque<uint8_t> m_midi_tx;
+	uint16_t m_midi_shift = 0;
+	int m_midi_bits = 0;
 	std::vector<uint8_t> m_bridge_in;
 	uint8_t m_lcd_bits[240 * 64 / 8]{};
 	bool m_lcd_dirty = true;
@@ -302,6 +308,7 @@ void mpc3000_state::machine_start()
 	m_boot_timer = timer_alloc(FUNC(mpc3000_state::boot_mpcsys), this);
 	m_panel_bit_timer = timer_alloc(FUNC(mpc3000_state::panel_bit_tick), this);
 	m_panel_scan_timer = timer_alloc(FUNC(mpc3000_state::panel_scan_tick), this);
+	m_midi_bit_timer = timer_alloc(FUNC(mpc3000_state::midi_bit_tick), this);
 	bridge_open();
 	save_item(NAME(m_key_scan_row));
 	save_item(NAME(m_drum_scan_row));
@@ -518,6 +525,7 @@ void mpc3000_state::bridge_open()
 		return;
 	}
 	m_tap->m_capture = true;
+	m_midi_bit_timer->adjust(attotime::from_hz(31250), 0, attotime::from_hz(31250));
 	const uint32_t rate = 44100;
 	const uint8_t hello[6] = { 1, uint8_t(rate), uint8_t(rate >> 8), uint8_t(rate >> 16), uint8_t(rate >> 24), uint8_t(mpc3000_audio_tap_device::CHANNELS) };
 	bridge_send('H', hello, sizeof(hello));
@@ -584,6 +592,11 @@ void mpc3000_state::bridge_poll()
 		const uint8_t *d = &m_bridge_in[pos + 3];
 		if (type == 'P' && m_panel_hle)
 			m_panel_tx.insert(m_panel_tx.end(), d, d + len);
+		else if (type == 'M')
+		{
+			if (m_midi_tx.size() < 8192)
+				m_midi_tx.insert(m_midi_tx.end(), d, d + len);
+		}
 		else if (type == 'Q')
 			machine().schedule_exit();
 		pos += 3 + len;
@@ -610,6 +623,23 @@ void mpc3000_state::bridge_poll()
 	{
 		bridge_send('L', m_lcd_bits, sizeof(m_lcd_bits));
 		m_lcd_dirty = false;
+	}
+}
+
+TIMER_CALLBACK_MEMBER(mpc3000_state::midi_bit_tick)
+{
+	// MIDI IN 1 desde el plugin: 31250 baudios, 8N1, igual que el cable MIDI
+	if (!m_midi_bits && !m_midi_tx.empty())
+	{
+		m_midi_shift = uint16_t(m_midi_tx.front()) << 1 | 0x200;
+		m_midi_tx.pop_front();
+		m_midi_bits = 10;
+	}
+	if (m_midi_bits)
+	{
+		m_sio->rx_w<0>(m_midi_shift & 1);
+		m_midi_shift >>= 1;
+		m_midi_bits--;
 	}
 }
 
