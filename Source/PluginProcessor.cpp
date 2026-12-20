@@ -168,7 +168,20 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
         for (const auto meta : midi)
             if (meta.numBytes <= 3)
-                bridge.pushMidi (meta.data, meta.numBytes);
+            {
+                // MPK mini (y controladores parecidos): sus pads mandan las notas 36-51 por el canal 10.
+                // Se pasan a las notas de los pads 1-16 de la MPC (las del programa por defecto), asi el pad 1
+                // del controlador toca el pad 1 de la MPC. El teclado (canal 1) llega tal cual.
+                uint8_t d[3] = { meta.data[0], meta.numBytes > 1 ? meta.data[1] : uint8_t (0), meta.numBytes > 2 ? meta.data[2] : uint8_t (0) };
+                const uint8_t st = d[0] & 0xf0;
+                if ((d[0] & 0x0f) == 9 && (st == 0x90 || st == 0x80 || st == 0xa0) && d[1] >= 36 && d[1] <= 51)
+                {
+                    static constexpr uint8_t padNotes[16] = { 37, 36, 42, 82, 40, 38, 46, 44, 48, 47, 45, 43, 49, 55, 51, 53 };
+                    d[1] = padNotes[d[1] - 36];
+                    d[0] = st;   // al canal 1, el que escucha la MPC por defecto
+                }
+                bridge.pushMidi (d, meta.numBytes);
+            }
         midi.clear();
         PanelEvent e;
         while (controller.popEvent (e)) {}   // el motor de prueba no suena
