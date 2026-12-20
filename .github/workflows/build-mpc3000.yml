@@ -74,9 +74,11 @@ jobs:
     - name: Configurar (JUCE 8)
       run: cmake -B build -A x64
     - name: Compilar
-      run: cmake --build build --config Release --parallel --target MPC3000Studio_VST3 MPC3000Studio_Standalone PanelControllerTests BridgeTests
+      run: cmake --build build --config Release --parallel --target MPC3000Studio_VST3 MPC3000Studio_Standalone PanelControllerTests BridgeTests DiskTests
     - name: Pruebas del panel
       run: '& "build/PanelControllerTests_artefacts/Release/PanelControllerTests.exe"'
+    - name: Pruebas del disco SCSI
+      run: '& "build/DiskTests_artefacts/Release/DiskTests.exe"'
     - name: Empaquetar
       shell: pwsh
       run: |

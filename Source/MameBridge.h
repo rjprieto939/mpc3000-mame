@@ -31,6 +31,7 @@ public:
         juce::File mameExe;      // mpc3000.exe (o mpc3000 en Linux)
         juce::File mpcSys;       // MPC.SYS del usuario (sistema 3.11)
         juce::File floppy;       // imagen de disquete opcional (.img, .hfe...)
+        juce::File scsiDisk;     // disco duro SCSI (ID 0), imagen cruda .hd de MpcDisk
         juce::File dataDir;      // carpeta propia: roms/, nvram/, cfg/
     };
 

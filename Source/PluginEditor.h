@@ -4,6 +4,7 @@
 #pragma once
 
 #include "PluginProcessor.h"
+#include "ProgramMaker.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -196,6 +197,7 @@ private:
     juce::TextButton coreButton;
     PanelButton* latchedButton = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
+    std::unique_ptr<ProgramMakerWindow> programMaker;
     juce::String coreMessage;
     juce::Image artCache;
     int lastBank = -1;

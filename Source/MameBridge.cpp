@@ -127,6 +127,8 @@ bool MameBridge::start (const Settings& s, juce::String& message)
                              "-video", "none", "-window", "-sound", "none", "-skip_gameinfo", "-noreadconfig" };
     if (s.floppy.existsAsFile())
         args.addArray ({ "-flop", s.floppy.getFullPathName() });
+    if (s.scsiDisk.existsAsFile())
+        args.addArray ({ "-scsi:0", "harddisk", "-hard", s.scsiDisk.getFullPathName() });
 
     child = std::make_unique<juce::ChildProcess>();
     if (! child->start (args, 0))

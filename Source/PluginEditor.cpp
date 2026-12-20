@@ -563,6 +563,10 @@ void MPC3000Editor::showCoreMenu()
     m.addSeparator();
     m.addItem (5, "Meter disquete... (reinicia la maquina)");
     m.addItem (6, "Sacar disquete" + (cs.floppy.existsAsFile() ? "  (" + cs.floppy.getFileName() + ")" : juce::String()), cs.floppy != juce::File());
+    m.addSeparator();
+    m.addItem (8, "Crear programa con WAV / MP3...");
+    m.addItem (9, "Disco SCSI: elegir imagen..." + (cs.scsiDisk.existsAsFile() ? "  (" + cs.scsiDisk.getFileName() + ")" : juce::String()));
+    m.addItem (10, "Quitar el disco SCSI", cs.scsiDisk != juce::File());
     m.addItem (7, "Abrir la carpeta de datos");
 
     auto restartIfOn = [this, on]
@@ -593,6 +597,16 @@ void MPC3000Editor::showCoreMenu()
                          { proc.coreSettings.floppy = f; restartIfOn(); }); break;
             case 6: c.floppy = juce::File(); restartIfOn(); break;
             case 7: c.dataDir.createDirectory(); c.dataDir.startAsProcess(); break;
+            case 8:
+                if (programMaker == nullptr)
+                    programMaker = std::make_unique<ProgramMakerWindow> ([this] (const MpcProgram& p, bool startup)
+                                                                         { return proc.writeProgramToDisk (p, startup); });
+                programMaker->setVisible (true);
+                programMaker->toFront (true);
+                break;
+            case 9: pick ("Imagen de disco SCSI de la MPC3000", "*.hd", [this, restartIfOn] (const juce::File& f)
+                         { proc.coreSettings.scsiDisk = f; restartIfOn(); }); break;
+            case 10: c.scsiDisk = juce::File(); restartIfOn(); break;
             default: break;
         }
     });
@@ -609,6 +623,17 @@ void MPC3000Editor::timerCallback()
         snapped = true;
         juce::FileOutputStream out (juce::File (snap.upToLastOccurrenceOf (":", false, false)));
         if (out.openedOk()) { out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (createComponentSnapshot (getLocalBounds()), out); }
+        if (programMaker != nullptr && programMaker->getContentComponent() != nullptr)
+        {
+            auto* c = programMaker->getContentComponent();
+            juce::FileOutputStream o2 (juce::File (snap.upToLastOccurrenceOf (":", false, false) + "-crear.png"));
+            if (o2.openedOk()) { o2.setPosition (0); o2.truncate(); juce::PNGImageFormat().writeImageToStream (c->createComponentSnapshot (c->getLocalBounds()), o2); }
+        }
+    }
+    if (snap.isNotEmpty() && programMaker == nullptr && juce::SystemStats::getEnvironmentVariable ("MPC3000_SHOW_MAKER", {}).isNotEmpty())
+    {
+        programMaker = std::make_unique<ProgramMakerWindow> ([this] (const MpcProgram& p, bool st) { return proc.writeProgramToDisk (p, st); });
+        programMaker->setVisible (true);
     }
 
     {

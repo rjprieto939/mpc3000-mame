@@ -10,6 +10,7 @@
 
 #include "MPC3000PanelController.h"
 #include "MameBridge.h"
+#include "MpcDisk.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -81,6 +82,8 @@ public:
     bool startCore (juce::String& message);
     void stopCore();
     void saveCoreSettings() const;
+    // Escribe un programa (WAV/MP3 ya convertidos) en el disco SCSI y reinicia la maquina con el disco.
+    juce::String writeProgramToDisk (const MpcProgram& p, bool startup);
     bool coreRunning() const noexcept { return bridge.state() == MameBridge::State::Running; }
 
     // La interfaz pide la pantalla con esto (hilo de mensajes). Solo lee atomicos.

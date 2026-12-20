@@ -33,6 +33,8 @@ juce_add_plugin(MPC3000Studio
 target_sources(MPC3000Studio PRIVATE
     Source/MPC3000PanelController.cpp
     Source/MameBridge.cpp
+    Source/MpcDisk.cpp
+    Source/ProgramMaker.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -41,6 +43,7 @@ target_include_directories(MPC3000Studio PRIVATE Source)
 target_compile_definitions(MPC3000Studio PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
+    JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
@@ -66,3 +69,16 @@ target_sources(BridgeTests PRIVATE tests/BridgeTests.cpp Source/MameBridge.cpp S
 target_include_directories(BridgeTests PRIVATE Source)
 target_compile_definitions(BridgeTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0)
 target_link_libraries(BridgeTests PRIVATE juce::juce_core PUBLIC juce::juce_recommended_config_flags)
+
+# Pruebas del disco SCSI (programas desde WAV/MP3)
+juce_add_console_app(DiskTests PRODUCT_NAME "DiskTests")
+target_sources(DiskTests PRIVATE tests/DiskTests.cpp Source/MpcDisk.cpp)
+target_include_directories(DiskTests PRIVATE Source)
+target_compile_definitions(DiskTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 _USE_MATH_DEFINES=1)
+target_link_libraries(DiskTests PRIVATE juce::juce_core PUBLIC juce::juce_recommended_config_flags)
+
+juce_add_console_app(ImportTests PRODUCT_NAME "ImportTests")
+target_sources(ImportTests PRIVATE tests/ImportTests.cpp Source/ProgramMaker.cpp Source/MpcDisk.cpp)
+target_include_directories(ImportTests PRIVATE Source)
+target_compile_definitions(ImportTests PRIVATE JUCE_USE_CURL=0 JUCE_WEB_BROWSER=0 JUCE_USE_MP3AUDIOFORMAT=1)
+target_link_libraries(ImportTests PRIVATE juce::juce_audio_formats juce::juce_gui_basics PUBLIC juce::juce_recommended_config_flags)

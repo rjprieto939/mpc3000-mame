@@ -93,6 +93,7 @@ void MPC3000AudioProcessor::loadCoreSettings()
         coreSettings.mameExe = juce::File (x->getStringAttribute ("mame"));
         coreSettings.mpcSys = juce::File (x->getStringAttribute ("mpcsys"));
         coreSettings.floppy = juce::File (x->getStringAttribute ("floppy"));
+        coreSettings.scsiDisk = juce::File (x->getStringAttribute ("scsi"));
         coreEnabled = x->getBoolAttribute ("core", true);
     }
     else
@@ -111,6 +112,7 @@ void MPC3000AudioProcessor::saveCoreSettings() const
     x.setAttribute ("mame", coreSettings.mameExe.getFullPathName());
     x.setAttribute ("mpcsys", coreSettings.mpcSys.getFullPathName());
     x.setAttribute ("floppy", coreSettings.floppy.getFullPathName());
+    x.setAttribute ("scsi", coreSettings.scsiDisk.getFullPathName());
     x.setAttribute ("core", coreEnabled);
     coreSettings.dataDir.createDirectory();
     x.writeTo (coreSettings.dataDir.getChildFile ("settings.xml"));
@@ -123,6 +125,27 @@ bool MPC3000AudioProcessor::startCore (juce::String& message)
     const bool ok = bridge.start (coreSettings, message);
     if (ok) { coreEnabled = true; saveCoreSettings(); }
     return ok;
+}
+
+juce::String MPC3000AudioProcessor::writeProgramToDisk (const MpcProgram& p, bool startup)
+{
+    // El emulador tiene el disco abierto: se para, se escribe y se vuelve a arrancar con el disco puesto.
+    const bool wasOn = bridge.state() != MameBridge::State::Off;
+    if (wasOn) bridge.stop();
+    if (! coreSettings.scsiDisk.existsAsFile() && coreSettings.scsiDisk == juce::File())
+        coreSettings.scsiDisk = coreSettings.dataDir.getChildFile ("MPC3000-SCSI.hd");
+    MpcDisk disk;
+    juce::String msg;
+    const bool ok = disk.open (coreSettings.scsiDisk, msg) && disk.addProgram (p, startup, msg) && disk.save (msg);
+    saveCoreSettings();
+    if (wasOn || coreEnabled)
+    {
+        juce::String m2;
+        startCore (m2);
+    }
+    if (ok && startup) msg += " La MPC lo carga sola al arrancar.";
+    else if (ok) msg += " Cargalo con DISK > 7 > " + MpcDisk::cleanName (p.name) + ".PGM.";
+    return msg;
 }
 
 void MPC3000AudioProcessor::stopCore()

@@ -24,3 +24,16 @@ hundidas al hacer clic:
 - Borrar:      clic en ERASE (se queda hundida mientras tocas los pads); otro clic la suelta.
 - Para soltar una tecla hundida sin hacer nada: vuelve a hacer clic en ella.
 Con el teclado de la computadora: mantener F5 (REC) y pulsar Espacio (PLAY).
+
+Crear programas con tus WAV / MP3 (disco duro SCSI)
+---------------------------------------------------
+1. Boton oscuro > "Crear programa con WAV / MP3...".
+2. Arrastra archivos WAV, MP3, AIFF, FLAC u OGG a los pads (o haz clic en un pad). Si sueltas
+   varios a la vez, llenan ese pad y los siguientes. Hay 4 bancos (A-D) de 16 pads.
+3. Escribe el nombre del programa y pulsa "Crear programa en el disco SCSI".
+   Los sonidos se convierten a 16 bits mono 44,1 kHz (el formato de la MPC3000) y se guardan con el
+   programa en el disco duro SCSI (MPC3000-SCSI.hd en %APPDATA%\MPC3000-Studio).
+4. La maquina se reinicia con el disco puesto y, con "Cargar solo al encender" marcado, el programa
+   ya esta cargado: toca los pads. Puedes crear varios programas: todos se cargan al encender
+   (hasta 24). Sin esa casilla, cargalo con DISK > 7 > NOMBRE.PGM.
+Lo que guardes desde la MPC en ese disco (secuencias, etc.) se conserva al crear programas nuevos.
