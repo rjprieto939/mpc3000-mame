@@ -50,3 +50,14 @@ Los comprobé pulsando cada botón con el sistema 3.11 real en el emulador y mir
 La rutina del sistema que reparte las teclas de función (en `MPC.SYS`, imagen 0x3248) compara los caracteres `x`, `y`, `z` y `u` con los números 1 a 4. Por eso SOFT KEY 1-4 son los códigos 46, 47, 48 y 49. En pantalla, F1 cambia `On:YES/NO`, F2 cambia `Solo` y F4 sube de pista. Los cursores ↑ (`^`) y ↓ (`!`) son los que usa la rutina de mover el cursor entre campos.
 
 PAD BANK, WAIT FOR y HELP: la rutina global de teclas (imagen 0x34EDC) resta 0x5A al carácter y salta por una tabla. El carácter `d` (código 5C) suma 16 al banco de pads (0xD3FD, de 0 a 48) y enciende el LED BANK A-D; `k` (código 60) alterna WAIT FOR y su LED 3; `C` (código 69) alterna COUNT IN y su LED 4. Comprobado en MAME: PAD BANK pasa el LED de BANK B a BANK C y WAIT FOR enciende y apaga su LED. `H` (código 4A, HELP) no está en la rutina global: lo atiende cada pantalla por su cuenta.
+
+
+## Disco duro SCSI de la MPC3000 (formato comprobado)
+
+Lo usa `Source/MpcDisk.*` para crear programas con WAV/MP3. Se obtuvo dejando que el sistema 3.11, en el emulador, formateara un disco SCSI de 64 MB y guardara sonidos, programas y "All programs"; después se comprobó al revés: las imágenes hechas por MPC3000 Studio cargan al encender y suenan a la altura correcta.
+
+- 3 particiones de 0xAAAA sectores (A, B, C). Cada una es un volumen FAT12: OEM `MPC-60`, 16 sectores por cluster, 1 reservado, 2 FAT de 11 sectores, 512 entradas de raíz, datos desde el sector 55. El formateo deja ocupados los clusters 2 y 3.
+- Nombres de 16 caracteres: 8 en el nombre DOS y los otros 8 en los bytes 12-19 de la entrada.
+- `.SND`: `01 02`, nombre (16, con espacios), byte 0x13 volumen, 0x16 inicio, 0x1A fin, 0x1E longitud (32 bits), 0x22 `07D0`, 0x24 `0001`, y desde 0x26 el PCM de 16 bits mono a 44,1 kHz.
+- `.PGM` (0x1200 bytes): 0x000 `07`; 0x002 tabla de 128 nombres de sonido de 17 bytes; 0x882 longitudes (32 bits); 0xA82 nombre del programa; 0xAC0 64 notas (35-98) de 24 bytes cuyo primer byte es el número de sonido (FF = ninguno); 0x10C0 mezclador (64 × `64 32 00 09`); 0x11C0 tabla pad → nota.
+- `.APS`: cabecera de 0x143 bytes (`0A 00 18`, nombre en 7), 24 bloques iguales al PGM desde 0xA82, y la tabla común de 128 nombres. `STARTUP.APS` en la partición A se carga solo al encender con todos sus sonidos.
