@@ -24,6 +24,8 @@ public:
     explicit LcdComponent (MPC3000AudioProcessor& p);
     void paint (juce::Graphics&) override;
     void setContrast (float c) { contrast = c; repaint(); }
+    void mouseUp (const juce::MouseEvent& e) override { if (onClick && ! e.mods.isPopupMenu()) onClick(); }
+    std::function<void()> onClick;
 
 private:
     void timerCallback() override;
@@ -171,12 +173,14 @@ public:
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
     bool keyStateChanged (bool isKeyDown) override;
+    void showCoreMenu();
+    void toggleBigLcd();
+    bool bigLcdOpen() const { return bigLcd != nullptr; }
 
 private:
     struct Placed { juce::Component* comp; juce::Rectangle<float> r; };
 
     void timerCallback() override;
-    void showCoreMenu();
     PanelButton& addButton (Button b, PanelButton::Style s, float cx, float cy, float w, float h, juce::String face = {});
     LedDot& addLed (int led, float cx, float cy, bool green = false);
     void place (juce::Component& c, juce::Rectangle<float> designRect);
@@ -186,6 +190,7 @@ private:
 
     MPC3000AudioProcessor& proc;
     LcdComponent lcd;
+    std::unique_ptr<juce::DocumentWindow> bigLcd;
     DataWheelComponent wheel;
     NoteVariationSlider variation;
     std::unique_ptr<KnobComponent> volumeKnob, recordKnob, contrastKnob;
@@ -207,4 +212,6 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MPC3000Editor)
 };
 
+// Panel + barra Studio Bridge (lo que devuelve createEditor)
+juce::AudioProcessorEditor* makeMpcEditor (MPC3000AudioProcessor&);
 } // namespace mpc3000

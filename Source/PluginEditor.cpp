@@ -1,4 +1,7 @@
 #include "PluginEditor.h"
+#if JucePlugin_Build_Standalone
+ #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
+#endif
 
 #include <cmath>
 
@@ -57,8 +60,8 @@ namespace
     void label (juce::Graphics& g, const juce::String& t, float cx, float cy, float size, float sc, juce::Colour c = kInk, bool bold = true)
     {
         g.setColour (c);
-        g.setFont (labelFont (size * sc, bold));
-        const float w = 160.0f * sc, h = size * 1.6f * sc;
+        g.setFont (labelFont (size * 1.18f * sc, bold));
+        const float w = 160.0f * sc, h = size * 1.9f * sc;
         g.drawText (t, juce::Rectangle<float> ((cx - kOx) * sc - w / 2, (cy - kOy) * sc - h / 2, w, h), juce::Justification::centred, false);
     }
 
@@ -101,21 +104,32 @@ void LcdComponent::timerCallback()
 
 void LcdComponent::paint (juce::Graphics& g)
 {
-    // LC7981 en negativo con retroiluminacion azul, como en la caja
+    // LC7981 en negativo con retroiluminacion azul. Cada punto ocupa pixeles enteros de pantalla
+    // (sin bordes borrosos), asi el texto se lee igual a cualquier tamano.
     const float k = juce::jlimit (0.0f, 1.0f, contrast);
-    const auto bg  = juce::Colour (24, 46, 160);
-    const auto off = bg.brighter (0.06f + 0.25f * (1.0f - k));
-    const auto dot = juce::Colour (200, 215, 255).interpolatedWith (juce::Colours::white, k * 0.6f);
+    const auto bg  = juce::Colour (18, 38, 150);
+    const auto off = bg.brighter (0.04f + 0.18f * (1.0f - k));
+    const auto dot = juce::Colour (225, 235, 255).interpolatedWith (juce::Colours::white, k);
     g.fillAll (bg);
-    const float cw = (float) getWidth() / kLcdWidth, ch = (float) getHeight() / kLcdHeight;
-    const float gap = std::max (0.0f, std::min (cw, ch) * 0.09f);
+    const int W = getWidth(), H = getHeight();
+    const int mx = juce::jmax (2, W / 60), my = juce::jmax (2, H / 30);
+    auto xs = [&] (int x) { return mx + (int) std::floor ((double) x * (W - 2 * mx) / kLcdWidth); };
+    auto ys = [&] (int y) { return my + (int) std::floor ((double) y * (H - 2 * my) / kLcdHeight); };
+    const bool big = (W - 2 * mx) >= kLcdWidth * 3;
     for (int y = 0; y < kLcdHeight; ++y)
+    {
+        const int y0 = ys (y), y1 = ys (y + 1);
         for (int x = 0; x < kLcdWidth; ++x)
         {
-            if (shown.get (x, y)) { g.setColour (dot); g.fillRect (x * cw, y * ch, cw + 0.6f, ch + 0.6f); }
-            else                  { g.setColour (off); g.fillRect (x * cw, y * ch, cw - gap, ch - gap); }
+            const int x0 = xs (x), x1 = xs (x + 1);
+            const bool on = shown.get (x, y);
+            if (! on && ! big) continue;
+            g.setColour (on ? dot : off);
+            const int gap = big ? 1 : 0;
+            g.fillRect (x0, y0, juce::jmax (1, x1 - x0 - gap), juce::jmax (1, y1 - y0 - gap));
         }
-    juce::ColourGradient glass (juce::Colours::white.withAlpha (0.10f), 0, 0, juce::Colours::transparentWhite, 0, (float) getHeight() * 0.6f, false);
+    }
+    juce::ColourGradient glass (juce::Colours::white.withAlpha (0.07f), 0, 0, juce::Colours::transparentWhite, 0, (float) H * 0.5f, false);
     g.setGradientFill (glass);
     g.fillRect (getLocalBounds());
 }
@@ -412,7 +426,9 @@ MPC3000Editor::MPC3000Editor (MPC3000AudioProcessor& p)
     auto L = [] (Led l) { return static_cast<int> (l); };
 
     addAndMakeVisible (lcd);
-    place (lcd, Rtl (268, 268, 492, 328));
+    place (lcd, Rtl (209, 253, 551, 344));
+    lcd.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    lcd.onClick = [this] { toggleBigLcd(); };
     addAndMakeVisible (wheel);
     place (wheel, R (652, 520, 72, 72));
     addAndMakeVisible (variation);
@@ -507,8 +523,13 @@ MPC3000Editor::MPC3000Editor (MPC3000AudioProcessor& p)
     setWantsKeyboardFocus (true);
     setResizable (true, true);
     getConstrainer()->setFixedAspectRatio (kDesignW / kDesignH);
-    setResizeLimits (600, (int) (600 * kDesignH / kDesignW), 1700, (int) (1700 * kDesignH / kDesignW));
-    setSize ((int) kDesignW, (int) kDesignH);
+    setResizeLimits (600, (int) (600 * kDesignH / kDesignW), 2600, (int) (2600 * kDesignH / kDesignW));
+    {   // grande desde el principio: 90 % del alto de la pantalla
+        float h = kDesignH * 1.2f;
+        if (auto* d = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            h = juce::jlimit (kDesignH * 0.8f, kDesignH * 2.5f, (float) d->userArea.getHeight() * 0.9f);
+        setSize ((int) (h * kDesignW / kDesignH), (int) h);
+    }
     startTimerHz (40);
 }
 
@@ -549,6 +570,49 @@ void MPC3000Editor::resized()
     artCache = {};
 }
 
+namespace
+{
+    // Ventana aparte con la pantalla en grande (clic en la pantalla del panel). Las teclas siguen tocando la MPC.
+    struct BigLcdContent final : juce::Component
+    {
+        BigLcdContent (MPC3000AudioProcessor& p, MPC3000Editor& e) : lcd (p), ed (e)
+        {
+            addAndMakeVisible (lcd);
+            lcd.setContrast (0.8f);
+            setWantsKeyboardFocus (true);
+            setSize (kLcdWidth * 4 + 24, kLcdHeight * 4 + 24);
+        }
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff0b0b0c)); }
+        void resized() override { lcd.setBounds (getLocalBounds().reduced (12)); }
+        bool keyPressed (const juce::KeyPress& k) override { return ed.keyPressed (k); }
+        bool keyStateChanged (bool d) override { return ed.keyStateChanged (d); }
+        LcdComponent lcd;
+        MPC3000Editor& ed;
+    };
+    struct BigLcdWindow final : juce::DocumentWindow
+    {
+        explicit BigLcdWindow (std::function<void()> close)
+            : juce::DocumentWindow ("MPC3000 - pantalla grande", juce::Colour (0xff2b2b2b), juce::DocumentWindow::closeButton), onClose (std::move (close)) {}
+        void closeButtonPressed() override { if (onClose) onClose(); }
+        std::function<void()> onClose;
+    };
+}
+
+void MPC3000Editor::toggleBigLcd()
+{
+    if (bigLcd != nullptr) { bigLcd = nullptr; return; }
+    auto w = std::make_unique<BigLcdWindow> ([this] { juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MPC3000Editor> (this)] { if (sp) sp->bigLcd = nullptr; }); });
+    w->setUsingNativeTitleBar (true);
+    w->setContentOwned (new BigLcdContent (proc, *this), true);
+    w->setResizable (true, true);
+    w->getConstrainer()->setFixedAspectRatio ((kLcdWidth * 4 + 24.0) / (kLcdHeight * 4 + 24.0));
+    w->setResizeLimits (kLcdWidth * 2, kLcdHeight * 2, kLcdWidth * 8, kLcdHeight * 8);
+    w->centreAroundComponent (this, w->getWidth(), w->getHeight());
+    w->setAlwaysOnTop (true);
+    w->setVisible (true);
+    bigLcd = std::move (w);
+}
+
 void MPC3000Editor::showCoreMenu()
 {
     auto& cs = proc.coreSettings;
@@ -567,6 +631,7 @@ void MPC3000Editor::showCoreMenu()
     m.addItem (8, "Crear programa con WAV / MP3...");
     m.addItem (9, "Disco SCSI: elegir imagen..." + (cs.scsiDisk.existsAsFile() ? "  (" + cs.scsiDisk.getFileName() + ")" : juce::String()));
     m.addItem (10, "Quitar el disco SCSI", cs.scsiDisk != juce::File());
+    m.addItem (11, "Pantalla grande (ventana aparte)", true, bigLcd != nullptr);
     m.addItem (7, "Abrir la carpeta de datos");
 
     auto restartIfOn = [this, on]
@@ -607,6 +672,7 @@ void MPC3000Editor::showCoreMenu()
             case 9: pick ("Imagen de disco SCSI de la MPC3000", "*.hd", [this, restartIfOn] (const juce::File& f)
                          { proc.coreSettings.scsiDisk = f; restartIfOn(); }); break;
             case 10: c.scsiDisk = juce::File(); restartIfOn(); break;
+            case 11: toggleBigLcd(); break;
             default: break;
         }
     });
@@ -623,6 +689,12 @@ void MPC3000Editor::timerCallback()
         snapped = true;
         juce::FileOutputStream out (juce::File (snap.upToLastOccurrenceOf (":", false, false)));
         if (out.openedOk()) { out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (createComponentSnapshot (getLocalBounds()), out); }
+        if (bigLcd != nullptr && bigLcd->getContentComponent() != nullptr)
+        {
+            auto* c = bigLcd->getContentComponent();
+            juce::FileOutputStream o3 (juce::File (snap.upToLastOccurrenceOf (":", false, false) + "-lcd.png"));
+            if (o3.openedOk()) { o3.setPosition (0); o3.truncate(); juce::PNGImageFormat().writeImageToStream (c->createComponentSnapshot (c->getLocalBounds()), o3); }
+        }
         if (programMaker != nullptr && programMaker->getContentComponent() != nullptr)
         {
             auto* c = programMaker->getContentComponent();
@@ -630,6 +702,8 @@ void MPC3000Editor::timerCallback()
             if (o2.openedOk()) { o2.setPosition (0); o2.truncate(); juce::PNGImageFormat().writeImageToStream (c->createComponentSnapshot (c->getLocalBounds()), o2); }
         }
     }
+    if (snap.isNotEmpty() && ! snapped && bigLcd == nullptr && juce::SystemStats::getEnvironmentVariable ("MPC3000_SHOW_BIGLCD", {}).isNotEmpty())
+        toggleBigLcd();
     if (snap.isNotEmpty() && programMaker == nullptr && juce::SystemStats::getEnvironmentVariable ("MPC3000_SHOW_MAKER", {}).isNotEmpty())
     {
         programMaker = std::make_unique<ProgramMakerWindow> ([this] (const MpcProgram& p, bool st) { return proc.writeProgramToDisk (p, st); });
@@ -745,13 +819,13 @@ void MPC3000Editor::renderArt (juce::Graphics& g, float s)
         g.setColour (kInk);
         g.setFont (juce::Font (juce::FontOptions ("Arial", 17.0f * s, juce::Font::plain)));
         g.drawText ("X3000", S (Rtl (440, 230, 552, 252)), juce::Justification::centredRight);
-        const auto win = S (Rtl (207, 251, 553, 353));
+        const auto win = S (Rtl (205, 249, 555, 360));
         g.setColour (juce::Colour (0xff0b0b0c));
         g.fillRect (win);
         g.setColour (juce::Colours::black);
         g.drawRect (win, 1.5f * s);
         for (int i = 0; i < 4; ++i)
-            label (g, juce::String ("SOFT KEY ") + juce::String (i + 1), 287.0f + i * 62.0f, 342, 6.3f, s, juce::Colours::white.withAlpha (0.9f));
+            label (g, juce::String ("F") + juce::String (i + 1), 287.0f + i * 62.0f, 352, 6.0f, s, juce::Colours::white.withAlpha (0.75f));
     }
     for (int i = 0; i < 4; ++i)
         label (g, juce::String ("SOFT KEY ") + juce::String (i + 1), 288.0f + i * 62.0f, 403, 6.3f, s);
@@ -808,9 +882,9 @@ void MPC3000Editor::renderArt (juce::Graphics& g, float s)
     struct Cmd { const char* l1; const char* l2; const char* letter; };
     const Cmd cmd[] = { { "", "DISK", "a" }, { "PROGRAM/", "SOUNDS", "b" }, { "MIXER/", "EFFECTS", "c" },
                         { "", "MIDI", "d" }, { "", "SONG", "e" }, { "", "OTHER", "f" },
-                        { "", "SEQ EDIT", "g" }, { "", "STEP EDIT", "h" }, { "", "EDIT LOOP", "i" },
-                        { "", "TEMPO/SYNC", "j" }, { "", "TRANSPOSE", "k" }, { "", "SIMUL SEQ", "l" },
-                        { "", "AUTO PUNCH", "m" }, { "", "COUNT IN", "n" }, { "", "WAIT FOR KEY", "o" } };
+                        { "SEQ", "EDIT", "g" }, { "STEP", "EDIT", "h" }, { "EDIT", "LOOP", "i" },
+                        { "TEMPO/", "SYNC", "j" }, { "TRANS-", "POSE", "k" }, { "SIMUL", "SEQ", "l" },
+                        { "AUTO", "PUNCH", "m" }, { "COUNT", "IN", "n" }, { "WAIT FOR", "KEY", "o" } };
     for (int i = 0; i < 15; ++i)
     {
         const float cx = 771.0f + (i % 3) * 38.5f, cy = 268.0f + (i / 3) * 42.75f;
@@ -942,4 +1016,30 @@ bool MPC3000Editor::keyStateChanged (bool)
     return handled;
 }
 
+//==============================================================================
+juce::AudioProcessorEditor* makeMpcEditor (MPC3000AudioProcessor& proc)
+{
+    auto* panel = new MPC3000Editor (proc);
+    auto* ed = new xstudio::BridgedEditor (proc, panel, kDesignW / kDesignH, "MPC3000", juce::Colour (0xffc8302a));
+    auto& bar = ed->getBar();
+    auto* procPtr = &proc;
+    bar.isOn = [procPtr] { return procPtr->powered(); };
+    bar.setOn = [procPtr, panel] (bool on) { procPtr->setPowered (on); panel->repaint(); };
+    bar.statusText = [procPtr] { return procPtr->powered() ? procPtr->bridge.statusText() : juce::String ("Apagada: pulsa el boton de encendido"); };
+    bar.add ({ "Sistema y discos...", "MPC.SYS, motor, disquete, disco SCSI y programas con WAV/MP3", [panel] (juce::Component&) { panel->showCoreMenu(); }, {} });
+    bar.add ({ "Pantalla grande", "Abre la pantalla de la MPC en grande en otra ventana (o haz clic en la pantalla)", [panel] (juce::Component&) { panel->toggleBigLcd(); },
+               [panel] { return panel->bigLcdOpen(); } });
+    xstudio::addCommonItems (bar, proc, proc.recorder, "MPC3000", ".mpc3k");
+    bar.add ({ "MIDI...", "Controladores MIDI (los pads de la MPK mini tocan los pads 1-16)",
+        [] (juce::Component& b)
+        {
+            juce::AudioDeviceManager* dm = nullptr;
+           #if JucePlugin_Build_Standalone
+            if (auto* holder = juce::StandalonePluginHolder::getInstance()) dm = &holder->deviceManager;
+           #endif
+            xstudio::midiDevicesMenu (b, dm, "Dentro de XStudio o de un DAW, el MIDI lo reparte el anfitrion");
+        }, {} });
+    bar.refresh();
+    return ed;
+}
 } // namespace mpc3000

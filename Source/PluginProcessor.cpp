@@ -62,6 +62,25 @@ MPC3000AudioProcessor::~MPC3000AudioProcessor()
     bridge.stop();
 }
 
+void MPC3000AudioProcessor::setPowered (bool on)
+{
+    if (on == poweredOn.load()) return;
+    if (! on)
+    {
+        recorder.stopWav();
+        poweredOn = false;
+        wasCoreOnBeforeOff = coreEnabled || bridge.state() != MameBridge::State::Off;
+        bridge.stop();   // el sistema guarda su memoria (nvram) al salir
+        return;
+    }
+    poweredOn = true;
+    if (wasCoreOnBeforeOff && coreSettings.mpcSys.existsAsFile())
+    {
+        juce::String msg;
+        startCore (msg);
+    }
+}
+
 bool MPC3000AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
@@ -75,6 +94,7 @@ bool MPC3000AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 void MPC3000AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate > 0 ? sampleRate : 44100.0;
+    recorder.prepare (sr);
     for (auto& v : voices)
         v.active = false;
     const auto n = (size_t) std::max (samplesPerBlock, 4096);
@@ -162,6 +182,18 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
+    if (! poweredOn.load())
+    {
+        midi.clear();
+        PanelEvent off;
+        while (controller.popEvent (off)) {}
+        return;
+    }
+    // Studio Bridge: lo que tocas (MIDI del controlador) va a "Grabar MIDI"
+    if (recorder.midiActive())
+        for (const auto meta : midi)
+            if (meta.numBytes == 3 && (meta.data[0] & 0xf0) == 0x90 && meta.data[2] > 0)
+                recorder.note (meta.data[1], meta.data[2], meta.samplePosition);
 
     if (coreRunning() && ! corePtrs.empty())
     {
@@ -184,7 +216,12 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
             }
         midi.clear();
         PanelEvent e;
-        while (controller.popEvent (e)) {}   // el motor de prueba no suena
+        while (controller.popEvent (e))       // el motor de prueba no suena; los pads del panel van a "Grabar MIDI"
+            if (e.type == PanelEvent::Type::PadDown && recorder.midiActive())
+            {
+                static constexpr uint8_t padNote[16] = { 37, 36, 42, 82, 40, 38, 46, 44, 48, 47, 45, 43, 49, 55, 51, 53 };
+                recorder.note (padNote[e.a % 16], juce::jlimit (1, 127, (int) e.b), 0);
+            }
 
         const int n = buffer.getNumSamples();
         for (int done = 0; done < n;)
@@ -217,6 +254,7 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         }
         const float vol = masterGain.load();
         buffer.applyGain (vol * vol * 1.5f);
+        recorder.process (buffer);
         return;
     }
 
@@ -260,6 +298,7 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     const float vol = masterGain.load();
     buffer.applyGain (vol * vol * 1.5f);
 
+    recorder.process (buffer);
     sampleClock += (uint64_t) n;
 
     controller.setLed (Led::Play, playing.load());
@@ -300,6 +339,7 @@ void MPC3000AudioProcessor::handleEvent (const PanelEvent& e)
             lastPad.store (e.a);
             lastVel.store (e.b);
             hits.fetch_add (1);
+            if (recorder.midiActive()) recorder.note (36 + e.a % 16, juce::jlimit (1, 127, (int) e.b), 0);
             startVoice (e.a, e.b, e.level);
             break;
         case T::PadUp:
@@ -460,6 +500,7 @@ void MPC3000AudioProcessor::renderVoices (float* l, float* r, int n)
 //==============================================================================
 void MPC3000AudioProcessor::renderScreen (LcdFrame& f) const
 {
+    if (! poweredOn.load()) { f.clear(); return; }
     if (bridge.state() != MameBridge::State::Off && bridge.copyLcd (f.bits))
         return;   // la pantalla del sistema real
     f.clear();
@@ -537,7 +578,7 @@ void MPC3000AudioProcessor::setStateInformation (const void* data, int sizeInByt
 
 juce::AudioProcessorEditor* MPC3000AudioProcessor::createEditor()
 {
-    return new MPC3000Editor (*this);
+    return makeMpcEditor (*this);
 }
 
 } // namespace mpc3000
