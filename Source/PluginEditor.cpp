@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include "MpcPhoto.h"
 #if JucePlugin_Build_Standalone
  #include <juce_audio_plugin_client/Standalone/juce_StandaloneFilterWindow.h>
 #endif
@@ -1019,8 +1020,9 @@ bool MPC3000Editor::keyStateChanged (bool)
 //==============================================================================
 juce::AudioProcessorEditor* makeMpcEditor (MPC3000AudioProcessor& proc)
 {
-    auto* panel = new MPC3000Editor (proc);
-    auto* ed = new xstudio::BridgedEditor (proc, panel, kDesignW / kDesignH, "MPC3000", juce::Colour (0xffc8302a));
+    // con la foto del usuario si esta; si no, el panel dibujado
+    MPC3000Editor* panel = nullptr; auto* photo = makeMpcPhoto (proc, panel); if (photo == nullptr) panel = new MPC3000Editor (proc);
+    auto* ed = new xstudio::BridgedEditor (proc, photo != nullptr ? (juce::AudioProcessorEditor*) photo : panel, photo != nullptr ? photo->aspect() : kDesignW / kDesignH, "MPC3000", juce::Colour (0xffc8302a));
     auto& bar = ed->getBar();
     auto* procPtr = &proc;
     bar.isOn = [procPtr] { return procPtr->powered(); };
