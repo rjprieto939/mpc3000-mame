@@ -1,6 +1,7 @@
 // Archivos del usuario que usan las maquinas: sus ROM (se reconocen por su contenido, sueltas o en .zip) y las imagenes de los paneles.
 // Se buscan una vez y queda una copia privada en %APPDATA%\XStudio\maquinas. Nunca vienen con el programa publico.
 #pragma once
+#include <juce_audio_basics/juce_audio_basics.h>
 #include <juce_core/juce_core.h>
 #include <juce_graphics/juce_graphics.h>
 #include <functional>
@@ -22,11 +23,18 @@ public:
     static std::function<bool (const juce::String&, juce::MemoryBlock&)>& extra() { static std::function<bool (const juce::String&, juce::MemoryBlock&)> f; return f; }
     static juce::File privateFolder() { return juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("XStudio").getChildFile ("maquinas"); }
     static juce::String romName (uint32_t crc) { return "rom-" + juce::String::toHexString ((int) crc).paddedLeft ('0', 8) + ".bin"; }
+    // carpetas del escritorio que guardan las de las maquinas ("proyecto maquinas"...)
+    static juce::Array<juce::File> inside (const juce::Array<juce::File>& places)
+    {
+        juce::Array<juce::File> r; static const char* const known[] = { "imagenes maquinas", "korg m1", "roland d50", "roland tr707", "alesis hr16", "yamaha dx100", "oberheimdx", "emusp1200", "my asr", "samples iso" };
+        for (const auto& p : places) for (const auto& e : juce::RangedDirectoryIterator (p, false, "*", juce::File::findDirectories)) { const auto d = e.getFile(); if (d.getFileName().startsWithChar ('.')) continue; for (auto* k : known) if (d.getChildFile (k).isDirectory()) { r.addIfNotAlreadyThere (d); break; } }
+        return r;
+    }
     static juce::Array<juce::File> roots()
     {
         const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory); juce::Array<juce::File> r;
         for (const auto& f : { juce::File::getSpecialLocation (juce::File::userDesktopDirectory), home.getChildFile ("OneDrive").getChildFile ("Desktop"), home.getChildFile ("Desktop"), home.getChildFile ("Downloads"), juce::File::getSpecialLocation (juce::File::userDocumentsDirectory), juce::File::getSpecialLocation (juce::File::currentExecutableFile).getParentDirectory() }) if (f.isDirectory()) r.addIfNotAlreadyThere (f);
-        return r;
+        for (const auto& f : inside (r)) r.addIfNotAlreadyThere (f); return r;
     }
     // la ROM con ese CRC32; hints = palabras del nombre de su carpeta ("dx100"...)
     static bool rom (uint32_t crc, const juce::StringArray& hints, std::vector<uint8_t>& out, const juce::File& chosen = {})
@@ -47,6 +55,29 @@ public:
         };
         if (chosen.isDirectory() && lookIn (chosen)) return true;
         for (const auto& r : roots()) for (const auto& e : juce::RangedDirectoryIterator (r, false, "*", juce::File::findDirectories)) { const auto n = e.getFile().getFileName().toLowerCase(); for (const auto& h : hints) if (n.contains (h)) { if (lookIn (e.getFile())) return true; break; } }
+        return false;
+    }
+    // los volcados que lleva un archivo: .syx tal cual, o los que haya dentro de un .mid (asi publica Roland sus bancos)
+    static std::vector<uint8_t> sysex (const void* data, size_t n)
+    {
+        const auto* d = static_cast<const uint8_t*> (data); if (n > 4 && d[0] == 0xf0) return { d, d + n }; std::vector<uint8_t> out; if (n < 14 || std::memcmp (d, "MThd", 4) != 0) return out;
+        juce::MemoryInputStream in (data, n, false); juce::MidiFile f; if (! f.readFrom (in)) return out; for (int t = 0; t < f.getNumTracks(); ++t) for (const auto* e : *f.getTrack (t)) if (e->message.isSysEx()) out.insert (out.end(), e->message.getRawData(), e->message.getRawData() + e->message.getRawDataSize()); return out;
+    }
+    // el banco de fabrica del D-50 (el que empieza por Fantasia), en .syx, .mid o dentro de un .zip de su carpeta
+    static bool isD50Factory (const std::vector<uint8_t>& b) { static const uint8_t fantasia[] = { 6, 27, 40, 46, 27, 45, 35, 27 }; return b.size() > 25000 && b[1] == 0x41 && std::search (b.begin(), b.end(), std::begin (fantasia), std::end (fantasia)) != b.end(); }
+    static bool d50Factory (std::vector<uint8_t>& out)
+    {
+        const auto priv = privateFolder().getChildFile ("d50-fabrica.syx"); juce::MemoryBlock mb; if (priv.loadFileAsData (mb)) { out = sysex (mb.getData(), mb.getSize()); if (isD50Factory (out)) return true; }
+        auto good = [&] (const juce::MemoryBlock& b) { out = sysex (b.getData(), b.getSize()); if (! isD50Factory (out)) return false; privateFolder().createDirectory(); priv.replaceWithData (out.data(), out.size()); return true; };
+        for (const auto& r : roots()) for (const auto& e : juce::RangedDirectoryIterator (r, false, "*", juce::File::findDirectories))
+        {
+            const auto n = e.getFile().getFileName().toLowerCase(); if (! n.contains ("d50") && ! n.contains ("d-50")) continue;
+            for (const auto& x : juce::RangedDirectoryIterator (e.getFile(), true, "*", juce::File::findFiles))
+            {
+                const auto f = x.getFile(); juce::MemoryBlock b; if (f.hasFileExtension ("syx;mid") && f.getSize() < (1 << 20) && f.loadFileAsData (b) && good (b)) return true;
+                if (f.hasFileExtension ("zip") && f.getSize() < (32 << 20)) { juce::ZipFile z (f); for (int i = 0; i < z.getNumEntries(); ++i) if (const auto* en = z.getEntry (i); en->uncompressedSize > 25000 && en->uncompressedSize < (1 << 20) && (en->filename.endsWithIgnoreCase (".syx") || en->filename.endsWithIgnoreCase (".mid"))) if (std::unique_ptr<juce::InputStream> in (z.createStreamForEntry (i)); in != nullptr) { juce::MemoryBlock q; in->readIntoMemoryBlock (q); if (good (q)) return true; } }
+            }
+        }
         return false;
     }
     // la foto del panel de una maquina (la que dio el usuario, sin retocar)
