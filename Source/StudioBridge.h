@@ -182,6 +182,58 @@ private:
 };
 
 //==============================================================================
+// quien contiene la maquina puede ofrecer su propia pantalla completa (la ventana de XStudio)
+struct BigScreen { virtual ~BigScreen() = default; virtual void setBig (bool) = 0; virtual bool isBig() const = 0; virtual void setLoupe (bool) = 0; virtual bool hasLoupe() const = 0; };
+
+//==============================================================================
+// Lupa: un cristal redondo que sigue al raton. El punto bajo la flecha queda justo en el centro y los clics la atraviesan, asi que los
+// mandos se mueven mirando por ella. Redibuja la maquina a mas tamano (no estira la imagen). Ctrl y rueda cambian el aumento.
+class Loupe final : public juce::Component, private juce::Timer
+{
+public:
+    Loupe() { setInterceptsMouseClicks (false, false); setWantsKeyboardFocus (false); }
+    ~Loupe() override { stop(); }
+    std::function<juce::Component*()> target;      // lo que se mira: hermano de la lupa (o descendiente de un hermano)
+    float power = 2.5f;
+    bool on() const { return active; }
+    void set (bool b) { if (b == active) return; if (b) { active = true; juce::Desktop::getInstance().addGlobalMouseListener (this); startTimerHz (30); timerCallback(); } else stop(); }
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& d) override
+    {
+        if (! isVisible() || ! (e.mods.isCtrlDown() || e.mods.isCommandDown()) || d.deltaY == 0 || e.eventTime == last) return; last = e.eventTime; power = juce::jlimit (1.5f, 6.0f, power * (d.deltaY > 0 ? 1.12f : 1 / 1.12f)); shown = juce::Time::getMillisecondCounter(); repaint();
+    }
+    void paint (juce::Graphics& g) override
+    {
+        auto* t = target ? target() : nullptr; if (busy || t == nullptr) return; const juce::ScopedValueSetter<bool> guard (busy, true);
+        const auto all = getLocalBounds().toFloat(), glass = all.reduced (kRim + kShadow); const float dpi = g.getInternalContext().getPhysicalPixelScaleFactor(); const int half = (int) std::ceil (glass.getWidth() * 0.5f / power) + 1; const auto m = t->getLocalPoint (getParentComponent(), at);
+        const auto im = t->createComponentSnapshot ({ m.x - half, m.y - half, half * 2, half * 2 }, false, power * dpi);
+        // sombra y aro de metal
+        { juce::Path ring; ring.addEllipse (all.reduced (kShadow)); juce::DropShadow (juce::Colours::black.withAlpha (0.75f), (int) kShadow, { 0, 5 }).drawForPath (g, ring); }
+        { juce::ColourGradient metal (juce::Colour (0xfff4f6f8), all.getX(), all.getY(), juce::Colour (0xff4b5058), all.getRight(), all.getBottom(), false); metal.addColour (0.35, juce::Colour (0xff8d949d)); metal.addColour (0.5, juce::Colour (0xffd9dde1)); g.setGradientFill (metal); g.fillEllipse (all.reduced (kShadow)); g.setColour (juce::Colour (0xff0c0d0f)); g.fillEllipse (glass.expanded (2.0f)); }
+        {
+            juce::Graphics::ScopedSaveState st (g); juce::Path c; c.addEllipse (glass); g.reduceClipRegion (c); g.setColour (juce::Colour (0xff101113)); g.fillRect (glass); const float side = (float) (half * 2) * power; g.setImageResamplingQuality (juce::Graphics::highResamplingQuality); g.drawImage (im, glass.withSizeKeepingCentre (side, side));
+            // borde oscurecido y reflejo: cristal
+            juce::ColourGradient edge (juce::Colours::transparentBlack, glass.getCentreX(), glass.getCentreY(), juce::Colours::black.withAlpha (0.55f), glass.getX(), glass.getCentreY(), true); edge.addColour (0.86, juce::Colours::transparentBlack); g.setGradientFill (edge); g.fillRect (glass);
+            const auto shine = glass.withTrimmedBottom (glass.getHeight() * 0.62f).reduced (glass.getWidth() * 0.17f, 5); g.setGradientFill ({ juce::Colours::white.withAlpha (0.13f), 0, shine.getY(), juce::Colours::transparentWhite, 0, shine.getBottom(), false }); g.fillEllipse (shine);
+        }
+        if (juce::Time::getMillisecondCounter() - shown < 1500) { const auto tag = juce::Rectangle<float> (64, 24).withCentre ({ glass.getCentreX(), glass.getBottom() - 30 }); g.setColour (juce::Colours::black.withAlpha (0.75f)); g.fillRoundedRectangle (tag, 12); g.setColour (juce::Colours::white); g.setFont (juce::FontOptions (14.0f, juce::Font::bold)); g.drawText ("x " + juce::String (power, 1), tag, juce::Justification::centred); }
+    }
+private:
+    static constexpr float kRim = 9, kShadow = 16;
+    void stop() { active = false; stopTimer(); juce::Desktop::getInstance().removeGlobalMouseListener (this); setVisible (false); }
+    void timerCallback() override
+    {
+        auto* t = target ? target() : nullptr; auto* p = getParentComponent(); if (p == nullptr) return;
+        const auto m = p->getMouseXYRelative(); const bool in = test.x >= 0 || (t != nullptr && t->isShowing() && t->getLocalBounds().contains (t->getLocalPoint (p, m)) && (juce::Desktop::getInstance().getMainMouseSource().isDragging() || p->reallyContains (m, true)));
+        if (in && ! isVisible()) shown = juce::Time::getMillisecondCounter(); setVisible (in); if (! in) return;
+        at = test.x >= 0 ? test : m; const int d = juce::jlimit (260, 560, juce::jmin (p->getWidth(), p->getHeight()) * 45 / 100); setBounds (juce::Rectangle<int> (d, d).withCentre (at)); toFront (false); repaint();
+    }
+public:
+    juce::Point<int> test { -1, -1 };      // pruebas: lupa quieta en ese punto
+private:
+    juce::Point<int> at; bool active = false, busy = false; juce::uint32 shown = 0; juce::Time last;
+};
+
+
 class StudioBridgeBar final : public juce::Component, private juce::Timer
 {
 public:
@@ -204,8 +256,13 @@ public:
         status.setFont (juce::FontOptions (12.5f));
         status.setMinimumHorizontalScale (0.6f);
         addAndMakeVisible (status);
+        const char* const names[5] { "-", "100 %", "+", "PANTALLA COMPLETA", "LUPA" }; const char* const tips[5] { "Mas pequena (Ctrl y rueda)", "Entera en la ventana, o a todo el ancho (pulsa otra vez)", "Mas grande (Ctrl y rueda). Arrastra el fondo para moverte", "La maquina ocupa todo el monitor (F11). ESC para salir", "Lupa que sigue al raton (F8): los mandos se mueven a traves de ella. Ctrl y rueda: mas o menos aumento" };
+        for (int i = 0; i < 5; ++i) { auto& b = size[i]; b.setButtonText (names[i]); b.setTooltip (tips[i]); b.setWantsKeyboardFocus (false); b.setColour (juce::TextButton::buttonColourId, juce::Colour (i == 3 ? 0xff2f5d3a : 0xff2a2d33)); b.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffe6e7ea)); b.onClick = [this, i] { if (onSize) onSize (i); if (afterClick) afterClick(); }; addAndMakeVisible (b); }
         startTimerHz (8);
     }
+    std::function<void (int)> onSize;        // 0 menos, 1 entera, 2 mas, 3 pantalla completa, 4 lupa
+    void showLoupe (bool on) { size[4].setColour (juce::TextButton::buttonColourId, juce::Colour (on ? 0xff2f7fb8 : 0xff2a2d33)); }
+    void showSize (int percent, bool full) { size[1].setButtonText (juce::String (percent) + " %"); size[3].setButtonText (full ? "SALIR (ESC)" : "PANTALLA COMPLETA"); }
 
     std::function<bool()> isOn;
     std::function<void (bool)> setOn;
@@ -250,7 +307,8 @@ public:
     void resized() override
     {
         power.setBounds (kTitleW, 10, kPowerW, 40);
-        const int x0 = kTitleW + kPowerW + 16, avail = juce::jmax (50, getWidth() - x0 - 8);
+        const int x0 = kTitleW + kPowerW + 16; int right = getWidth() - 8; const bool tight = getWidth() < 900; { const int w[5] { 26, 52, 26, tight ? 78 : 146, 48 }, order[5] { 3, 2, 1, 0, 4 }; for (int i : order) { right -= w[i]; size[i].setBounds (right, 8, w[i], 26); right -= 3; } }
+        const int avail = juce::jmax (50, right - 6 - x0);
         // anchos segun el texto; si no caben, se encogen por igual
         std::vector<int> ws;
         int total = 0;
@@ -268,7 +326,7 @@ public:
             buttons[i].button->setBounds (x, 8, w, 26);
             x += w + (int) (4 * k);
         }
-        status.setBounds (x0, 37, avail, 20);
+        status.setBounds (x0, 37, juce::jmax (50, getWidth() - x0 - 8), 20);
     }
 
     void refresh()
@@ -296,6 +354,7 @@ private:
     juce::String machine;
     juce::Colour accent;
     PowerButton power;
+    juce::TextButton size[5];
     juce::Label status;
     struct Btn { std::unique_ptr<juce::TextButton> button; std::function<bool()> lit; };
     std::vector<Btn> buttons;
@@ -305,36 +364,41 @@ private:
 
 //==============================================================================
 // Editor = barra Studio Bridge arriba + el panel de la maquina debajo (con su proporcion).
+// La maquina se puede agrandar (zoom, con desplazamiento) y poner a pantalla completa: dentro de XStudio crece su ventana; suelta o
+// en un DAW, la maquina sale a una ventana propia que cubre el monitor y vuelve a su sitio al salir.
 class BridgedEditor final : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     BridgedEditor (juce::AudioProcessor& p, juce::AudioProcessorEditor* panel, float panelAspect,
                    const juce::String& machineName, juce::Colour accentColour)
-        : juce::AudioProcessorEditor (p), inner (panel), aspect (panelAspect), bar (machineName, accentColour)
+        : juce::AudioProcessorEditor (p), inner (panel), aspect (panelAspect), bar (machineName, accentColour), stage (*this)
     {
         inner->setResizable (false, false);
-        addAndMakeVisible (*inner);
-        addAndMakeVisible (bar);
+        view.setViewedComponent (inner.get(), false);
+        view.setScrollBarThickness (13);
+        stage.addAndMakeVisible (view);
+        stage.addAndMakeVisible (bar);
+        exit.setButtonText ("SALIR (ESC)");
+        exit.setAlpha (0.6f);
+        exit.setWantsKeyboardFocus (false);
+        exit.onClick = [this] { setFull (false); };
+        stage.addChildComponent (exit);
+        stage.addChildComponent (loupe); loupe.target = [this]() -> juce::Component* { return &view; };
+        addAndMakeVisible (stage);
         bar.afterClick = [this] { inner->grabKeyboardFocus(); };
+        bar.onSize = [this] (int k) { if (k == 4) setLoupe (! hasLoupe()); else if (k == 3) setFull (! isFull()); else zoomTo (k == 0 ? zoom / 1.25f : k == 1 ? (zoom > 1 ? 1.0f : wide) : zoom * 1.25f); };
         // mismo alto total que tenia el panel solo
         const int h = juce::jmax (300, inner->getHeight());
         const int w = (int) std::lround ((h - StudioBridgeBar::kHeight) * aspect);
         setResizable (true, true);
-        setResizeLimits (640, 420, 4000, 3000);
+        setResizeLimits (640, 420, 7680, 4320);
         setSize (juce::jmax (w, 900), h);
-        // pruebas: BRIDGE_SNAPSHOT=archivo.png:segundos guarda una captura de todo (barra + panel)
-        if (juce::SystemStats::getEnvironmentVariable ("BRIDGE_SNAPSHOT", {}).isNotEmpty()) startTimer (250);
+        // pruebas: BRIDGE_SNAPSHOT=archivo.png:segundos guarda una captura de todo (barra + panel); BRIDGE_ZOOM y BRIDGE_FULL lo agrandan
+        snapping = juce::SystemStats::getEnvironmentVariable ("BRIDGE_SNAPSHOT", {}).isNotEmpty();
+        if (const auto z = juce::SystemStats::getEnvironmentVariable ("BRIDGE_ZOOM", {}); z.isNotEmpty()) zoomTo (z.getFloatValue());
+        startTimerHz (8);
     }
-    void timerCallback() override
-    {
-        const auto snap = juce::SystemStats::getEnvironmentVariable ("BRIDGE_SNAPSHOT", {});
-        if ((double) (++snapTicks) * 0.25 < snap.fromLastOccurrenceOf (":", false, false).getDoubleValue()) return;
-        stopTimer();
-        juce::FileOutputStream out (juce::File (snap.upToLastOccurrenceOf (":", false, false)));
-        if (out.openedOk()) { out.setPosition (0); out.truncate(); juce::PNGImageFormat().writeImageToStream (createComponentSnapshot (getLocalBounds()), out); }
-    }
-    int snapTicks = 0;
-    ~BridgedEditor() override { inner = nullptr; }
+    ~BridgedEditor() override { if (stage.isOnDesktop()) stage.removeFromDesktop(); view.setViewedComponent (nullptr, false); inner = nullptr; }
 
     StudioBridgeBar& getBar() { return bar; }
     juce::AudioProcessorEditor* getPanel() const { return inner.get(); }
@@ -342,20 +406,79 @@ public:
     // alto total para un ancho de panel dado (para las salas de XStudio)
     static int heightFor (int panelWidth, float aspect) { return (int) std::lround (panelWidth / aspect) + StudioBridgeBar::kHeight; }
 
-    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff101113)); }
-    void resized() override
+    // 1 = entera en la ventana
+    void zoomTo (float z)
     {
-        bar.setBounds (0, 0, getWidth(), StudioBridgeBar::kHeight);
-        auto rest = getLocalBounds().withTrimmedTop (StudioBridgeBar::kHeight);
-        int w = rest.getWidth(), h = (int) std::lround (w / aspect);
-        if (h > rest.getHeight()) { h = rest.getHeight(); w = (int) std::lround (h * aspect); }
-        inner->setBounds (rest.getX() + (rest.getWidth() - w) / 2, rest.getY() + (rest.getHeight() - h) / 2, w, h);
+        const auto r = view.getViewArea(); const float cx = inner->getWidth() > 0 ? (float) r.getCentreX() / (float) inner->getWidth() : 0.5f, cy = inner->getHeight() > 0 ? (float) r.getCentreY() / (float) inner->getHeight() : 0.5f;
+        zoom = z < 1.05f ? 1.0f : juce::jmin (z, 4.0f); arrange(); view.setViewPosition ((int) (cx * (float) inner->getWidth()) - view.getViewWidth() / 2, (int) (cy * (float) inner->getHeight()) - view.getViewHeight() / 2);
+    }
+    bool isFull() const { if (auto* b = findParentComponentOfClass<BigScreen>()) return b->isBig(); return stage.isOnDesktop(); }
+    // dentro de XStudio la lupa es de la ventana: pasa de una maquina a otra
+    bool hasLoupe() const { if (auto* b = findParentComponentOfClass<BigScreen>()) return b->hasLoupe(); return loupe.on(); }
+    void setLoupe (bool on) { if (auto* b = findParentComponentOfClass<BigScreen>()) b->setLoupe (on); else loupe.set (on); bar.showLoupe (on); }
+    void setFull (bool on)
+    {
+        if (on == isFull()) return;
+        if (auto* b = findParentComponentOfClass<BigScreen>()) { b->setBig (on); return; }
+        if (on)
+        {
+            const auto& all = juce::Desktop::getInstance().getDisplays(); const auto* d = all.getDisplayForRect (getScreenBounds()); if (d == nullptr) d = all.getPrimaryDisplay(); if (d == nullptr) return;
+            const auto area = d->totalArea; removeChildComponent (&stage); stage.addToDesktop (0); stage.setBounds (area); stage.setVisible (true); stage.toFront (true);
+        }
+        else { stage.removeFromDesktop(); addAndMakeVisible (stage); stage.setBounds (getLocalBounds()); }
+        arrange(); inner->grabKeyboardFocus(); repaint();
     }
 
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (juce::Colour (0xff101113)); if (! stage.isOnDesktop()) return;
+        g.setColour (juce::Colour (0xffc9ccd2)); g.setFont (juce::FontOptions (17.0f)); g.drawText ("A pantalla completa. ESC para volver aqui", getLocalBounds(), juce::Justification::centred);
+    }
+    void resized() override { if (! stage.isOnDesktop()) stage.setBounds (getLocalBounds()); arrange(); }
+
 private:
+    struct Stage final : public juce::Component
+    {
+        BridgedEditor& o; explicit Stage (BridgedEditor& e) : o (e) { setWantsKeyboardFocus (true); setOpaque (true); addMouseListener (this, true); }
+        ~Stage() override { removeMouseListener (this); }
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff101113)); }
+        void resized() override { o.arrange(); }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& d) override { if ((e.mods.isCtrlDown() || e.mods.isCommandDown()) && d.deltaY != 0 && ! o.hasLoupe() && e.eventTime.toMilliseconds() != last) { last = e.eventTime.toMilliseconds(); o.zoomTo (o.zoom * (d.deltaY > 0 ? 1.12f : 1 / 1.12f)); } }
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            if (k.getKeyCode() == juce::KeyPress::F8Key) { o.setLoupe (! o.hasLoupe()); return true; } if (k.getKeyCode() == juce::KeyPress::F11Key) { o.setFull (! o.isFull()); return true; } if (k.getKeyCode() == juce::KeyPress::escapeKey && o.isFull()) { o.setFull (false); return true; }
+            if (k.getModifiers().isCommandDown() && ! k.getModifiers().isAltDown()) { const int c = k.getKeyCode(); if (c == '+' || c == '=' || c == juce::KeyPress::numberPadAdd) { o.zoomTo (o.zoom * 1.25f); return true; } if (c == '-' || c == juce::KeyPress::numberPadSubtract) { o.zoomTo (o.zoom / 1.25f); return true; } } return false;
+        }
+        juce::int64 last = 0;
+    };
+    // a pantalla completa la barra se esconde y sale al llevar el raton arriba
+    void arrange()
+    {
+        const bool full = isFull(); if (full != wasFull) { wasFull = full; peek = full ? 24 : 0; } const auto all = stage.getLocalBounds(); if (all.isEmpty()) return; bar.setVisible (! full || peek > 0); bar.setBounds (0, 0, all.getWidth(), StudioBridgeBar::kHeight); bar.toFront (false); exit.setVisible (stage.isOnDesktop() && peek == 0); exit.setBounds (all.getWidth() - 116, 6, 108, 24); exit.toFront (false);
+        const auto rest = full ? all : all.withTrimmedTop (StudioBridgeBar::kHeight); view.setBounds (rest); int w = rest.getWidth(), h = (int) std::lround ((float) w / aspect); if (h > rest.getHeight()) { h = rest.getHeight(); w = (int) std::lround ((float) h * aspect); }
+        wide = juce::jmax (1.0f, (float) (rest.getWidth() - 13) / (float) juce::jmax (1, w)); const bool in = zoom > 1.0f; if (in) { w = (int) std::lround ((float) w * zoom); h = (int) std::lround ((float) h * zoom); if (w < rest.getWidth()) view.setBounds (rest.withSizeKeepingCentre (juce::jmin (rest.getWidth(), w + 13), rest.getHeight())); } else view.setBounds (rest.withSizeKeepingCentre (w, h));
+        view.setScrollBarsShown (in, in); inner->setSize (juce::jmax (1, w), juce::jmax (1, h)); bar.showSize (juce::roundToInt (zoom * 100), full);
+    }
+    void timerCallback() override
+    {
+        if (isFull() != wasFull) arrange(); if (const bool l = hasLoupe(); l != wasLoupe) { wasLoupe = l; bar.showLoupe (l); }
+        if (wasFull) { const auto m = stage.getMouseXYRelative(); const bool near = stage.getLocalBounds().contains (m) && m.y < (peek > 0 ? StudioBridgeBar::kHeight + 6 : 4); const int was = peek; if (near) peek = 6; else if (peek > 0) --peek; if ((was > 0) != (peek > 0)) arrange(); }
+        if (! snapping) return;
+        const auto snap = juce::SystemStats::getEnvironmentVariable ("BRIDGE_SNAPSHOT", {}); if (++snapTicks == 4 && juce::SystemStats::getEnvironmentVariable ("BRIDGE_FULL", {}).isNotEmpty()) setFull (true);
+        if (const auto l = juce::SystemStats::getEnvironmentVariable ("BRIDGE_LOUPE", {}); snapTicks == 6 && l.isNotEmpty()) { loupe.test = { l.upToFirstOccurrenceOf (",", false, false).getIntValue(), l.fromFirstOccurrenceOf (",", false, false).getIntValue() }; loupe.set (true); }
+        if ((double) snapTicks * 0.125 < snap.fromLastOccurrenceOf (":", false, false).getDoubleValue()) return;
+        snapping = false; juce::FileOutputStream out (juce::File (snap.upToLastOccurrenceOf (":", false, false)));
+        if (out.openedOk()) { out.setPosition (0); out.truncate(); juce::Component& c = stage; juce::PNGImageFormat().writeImageToStream (c.createComponentSnapshot (c.getLocalBounds()), out); }
+    }
     std::unique_ptr<juce::AudioProcessorEditor> inner;
-    float aspect;
+    float aspect, zoom = 1, wide = 1;
     StudioBridgeBar bar;
+    juce::TextButton exit;
+    juce::Viewport view;
+    Stage stage;
+    Loupe loupe;
+    bool wasFull = false, wasLoupe = false, snapping = false;
+    int peek = 0, snapTicks = 0;
 };
 
 // Guardar / abrir el estado completo de un procesador (memoria, faders, sonidos...) en un archivo

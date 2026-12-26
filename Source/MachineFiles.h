@@ -26,7 +26,7 @@ public:
     // carpetas del escritorio que guardan las de las maquinas ("proyecto maquinas"...)
     static juce::Array<juce::File> inside (const juce::Array<juce::File>& places)
     {
-        juce::Array<juce::File> r; static const char* const known[] = { "imagenes maquinas", "korg m1", "roland d50", "roland tr707", "alesis hr16", "yamaha dx100", "oberheimdx", "emusp1200", "my asr", "samples iso" };
+        juce::Array<juce::File> r; static const char* const known[] = { "imagenes maquinas", "korg m1", "roland d50", "roland tr707", "alesis hr16", "yamaha dx100", "oberheimdx", "emusp1200", "my asr", "samples iso", "fostexb16", "mackie" };
         for (const auto& p : places) for (const auto& e : juce::RangedDirectoryIterator (p, false, "*", juce::File::findDirectories)) { const auto d = e.getFile(); if (d.getFileName().startsWithChar ('.')) continue; for (auto* k : known) if (d.getChildFile (k).isDirectory()) { r.addIfNotAlreadyThere (d); break; } }
         return r;
     }
@@ -80,15 +80,32 @@ public:
         }
         return false;
     }
+    // el banco de fabrica de la M1 (100 programas, 100 combinaciones y ajustes) en .syx, suelto o dentro de un .zip
+    static bool isM1Factory (const std::vector<uint8_t>& b) { static const uint8_t all[] = { 0x19, 0x4c }; return b.size() > 25000 && b[1] == 0x42 && b[3] == 0x19 && std::search (b.begin(), b.end(), std::begin (all), std::end (all)) != b.end(); }
+    static bool m1Factory (std::vector<uint8_t>& out, const juce::File& chosen = {})
+    {
+        const auto priv = privateFolder().getChildFile ("m1-fabrica.syx"); juce::MemoryBlock mb; if (! chosen.exists() && priv.loadFileAsData (mb)) { out = sysex (mb.getData(), mb.getSize()); if (isM1Factory (out)) return true; } if (extra() && extra() ("m1-fabrica.syx", mb)) { out = sysex (mb.getData(), mb.getSize()); if (isM1Factory (out)) return true; }
+        auto good = [&] (const juce::MemoryBlock& b, const juce::String& name) { out = sysex (b.getData(), b.getSize()); if (! isM1Factory (out) || name.toLowerCase().contains ("ex.")) return false; privateFolder().createDirectory(); priv.replaceWithData (out.data(), out.size()); return true; };
+        auto look = [&] (const juce::File& dir)
+        {
+            for (const auto& x : juce::RangedDirectoryIterator (dir, true, "*.syx;*.mid;*.zip", juce::File::findFiles))
+            {
+                const auto f = x.getFile(); juce::MemoryBlock b; if (f.hasFileExtension ("syx;mid") && f.getSize() < (1 << 20) && f.loadFileAsData (b) && good (b, f.getFileName())) return true;
+                if (f.hasFileExtension ("zip") && f.getSize() < (32 << 20)) { juce::ZipFile z (f); for (int i = 0; i < z.getNumEntries(); ++i) if (const auto* en = z.getEntry (i); en->uncompressedSize > 25000 && en->uncompressedSize < (1 << 20) && (en->filename.endsWithIgnoreCase (".syx") || en->filename.endsWithIgnoreCase (".mid"))) if (std::unique_ptr<juce::InputStream> in (z.createStreamForEntry (i)); in != nullptr) { juce::MemoryBlock q; in->readIntoMemoryBlock (q); if (good (q, en->filename)) return true; } }
+            }
+            return false;
+        };
+        if (chosen.isDirectory() && look (chosen)) return true; for (const auto& r : roots()) for (const auto& e : juce::RangedDirectoryIterator (r, false, "*", juce::File::findDirectories)) { const auto n = e.getFile().getFileName().toLowerCase(); if ((n.contains ("m1") || n.contains ("korg")) && look (e.getFile())) return true; } return false;
+    }
     // la foto del panel de una maquina (la que dio el usuario, sin retocar)
     static juce::Image picture (const juce::String& machine)
     {
         static std::map<juce::String, juce::Image> cache; if (const auto it = cache.find (machine); it != cache.end()) return it->second;
-        static const std::map<juce::String, juce::String> given { { "sp12", "image_2b5a3aca" }, { "m1", "image_342974f7" }, { "dmx", "image_3c7d3a10" }, { "d50", "image_5624ea1a" }, { "mpc3000", "image_82f43371" }, { "hr16", "image_95e2aeca" }, { "asr10", "image_9ef8edf2" }, { "cs01", "image_c45b5a1a" }, { "mpc60", "image_d8a89762" }, { "tr707", "image_f4c0d773" }, { "dx100", "image_fffca09d" } };
+        static const std::map<juce::String, juce::String> given { { "sp12", "image_2b5a3aca" }, { "m1", "image_342974f7" }, { "dmx", "image_3c7d3a10" }, { "d50", "image_5624ea1a" }, { "mpc3000", "image_82f43371" }, { "hr16", "image_95e2aeca" }, { "asr10", "image_9ef8edf2" }, { "cs01", "image_c45b5a1a" }, { "mpc60", "image_d8a89762" }, { "tr707", "image_f4c0d773" }, { "dx100", "image_fffca09d" }, { "proteus", "image_45e9f83a" }, { "u110", "image_a607430a_1" }, { "b16", "image_14c937df" }, { "1604", "image_e2d9ab1b" } };
         juce::MemoryBlock mb; const auto name = "panel-" + machine + ".jpg"; juce::Image im;
         if (extra() && extra() (name, mb)) im = juce::ImageFileFormat::loadFrom (mb.getData(), mb.getSize());
         const auto priv = privateFolder().getChildFile (name); if (! im.isValid() && priv.existsAsFile()) im = juce::ImageFileFormat::loadFrom (priv);
-        if (! im.isValid()) for (const auto& r : roots()) if (const auto f = r.getChildFile ("imagenes maquinas").getChildFile (given.at (machine) + ".jpg"); f.existsAsFile()) { im = juce::ImageFileFormat::loadFrom (f); if (im.isValid()) { privateFolder().createDirectory(); f.copyFileTo (priv); break; } }
+        if (! im.isValid()) for (const auto& r : roots()) for (const auto& f : { r.getChildFile ("imagenes maquinas").getChildFile (given.at (machine) + ".jpg"), r.getChildFile ("fostexb16").getChildFile (given.at (machine) + ".jpg"), r.getChildFile ("mackie").getChildFile (given.at (machine) + ".jpg"), r.getChildFile (given.at (machine) + ".jpg") }) if (f.existsAsFile() && ! im.isValid()) { im = juce::ImageFileFormat::loadFrom (f); if (im.isValid()) { privateFolder().createDirectory(); f.copyFileTo (priv); } }
         return cache[machine] = im;
     }
 };
