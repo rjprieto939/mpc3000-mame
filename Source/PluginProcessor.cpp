@@ -214,7 +214,7 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
         for (const auto meta : midi)
             if (meta.numBytes == 6 && meta.data[0] == 0xf0 && meta.data[1] == 0x7d && meta.data[2] == 0x58)
-                askedTrack = meta.data[4];      // XStudio pide una pista para el canal de una de sus maquinas
+                askedTrack = meta.data[3] == 2 ? -1 - (meta.data[4] & 7) : (int) meta.data[4];      // XStudio pide una pista para el canal de una de sus maquinas
             else if (meta.numBytes <= 3)
             {
                 // MPK mini (y controladores parecidos): sus pads mandan las notas 36-51 por el canal 10.

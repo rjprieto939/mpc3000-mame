@@ -21,19 +21,20 @@ void MPC3000AudioProcessor::takeMidiOut (juce::MidiBuffer& out, int)
 
 void MPC3000AudioProcessor::prepareTrack (int channel)
 {
-    if (! bridge.booted() || channel < 1 || channel > 16 || (setter != nullptr && setter->busy())) return;
-    if (controller.getLeds() & ledBit (Led::Play)) { const juce::ScopedLock l (newsLock); lastNews = "Para la secuencia (STOP) antes de preparar una pista"; return; }
+    if (channel < xstudio::TrackSetter::Drums || channel > 16 || (setter != nullptr && setter->busy())) return;
+    if (channel > 0 && (controller.getLeds() & ledBit (Led::Play)) != 0) { const juce::ScopedLock l (newsLock); lastNews = "Para la secuencia (STOP) antes de preparar una pista"; return; }
     setter.reset();
     xstudio::SequencerPanel p; p.mpc3000 = true;
     p.text = [this] (int l) { return bridge.text (l); };
     p.key = [this] (int k, bool d) { controller.rawPanel (0x90, (uint8_t) k, d ? 0x7f : 0); };
+    p.ready = [this] { return bridge.booted(); };
     p.wheel = [this] (int n) { controller.rawPanel (0xe0, n > 0 ? 0 : 0x7f, n > 0 ? 0 : 0x7f); };
     setter = std::make_unique<xstudio::TrackSetter> (p, channel, [this] (juce::String s) { const juce::ScopedLock l (newsLock); lastNews = s; });
 }
 
 void MPC3000AudioProcessor::timerCallback()
 {
-    if (const int c = askedTrack.exchange (0); c > 0) prepareTrack (c);
+    if (const int c = askedTrack.exchange (0); c != 0) prepareTrack (c > 0 ? c : c + 1);      // un canal, o el transporte (STOP, PLAY, REC, OVER DUB)
     if (waiting.getSize() > 0 && bridge.booted()) { bridge.loadMachine (waiting.getData(), waiting.getSize()); waiting.reset(); }
 }
 

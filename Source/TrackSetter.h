@@ -13,6 +13,7 @@ struct SequencerPanel      // las dos maquinas usan los mismos codigos de tecla
     std::function<void (int, bool)> key;              // codigo, pulsada
     std::function<void (int)> wheel;                  // pasos, + o -
     bool mpc3000 = false;
+    std::function<bool()> ready;                      // puede estar aun arrancando o cargando sonidos: se espera
 };
 
 class TrackSetter final : private juce::Thread
@@ -21,6 +22,7 @@ public:
     TrackSetter (SequencerPanel p, int midiChannel, std::function<void (juce::String)> tell) : juce::Thread ("Preparar pista"), panel (std::move (p)), channel (midiChannel), report (std::move (tell)) { startThread(); }
     ~TrackSetter() override { stopThread (4000); }
     bool busy() const { return isThreadRunning(); }
+    enum { Stop = 0, Play = -1, Record = -2, Overdub = -3, Drums = -4 };      // en vez del canal
 private:
     enum { Up = 0x62, Down = 0x6b, Left = 0x6a, Right = 0x6c, Main = 0x6d };
     SequencerPanel panel; int channel; std::function<void (juce::String)> report;
@@ -38,8 +40,17 @@ private:
     int position() const { if (! panel.mpc3000) return current(); const auto s = panel.text (5).substring (4, 7).trim(); return s.getIntValue() > 0 ? s.getIntValue() + 16 * (s.getLastCharacter() - 'A') : 0; }
     // el cursor arriba a la izquierda (numero de secuencia); una fila abajo esta la pista, y otra mas abajo su canal
     void home (int down) { press (Main); press (Up, 5); press (Left, 24); press (Down, down); }
+    // el transporte desde fuera: grabar y sobregrabar se piden manteniendo REC / OVER DUB y pulsando PLAY START
+    void transport (int what)
+    {
+        const int hold = what == Record ? 0x74 : what == Overdub ? 0x75 : 0, k = what == Stop ? 0x76 : 0x78;
+        if (hold != 0) { panel.key (hold, true); wait (60); } panel.key (k, true); wait (50); panel.key (k, false); if (hold != 0) { wait (60); panel.key (hold, false); }
+    }
     void run() override
     {
+        for (int i = 0; i < 1200 && panel.ready && ! panel.ready(); ++i) if (wait (50); threadShouldExit()) return;
+        if (channel == Drums) { press (Main); home (1); for (int i = 0; i < 6 && track() > 1; ++i) turn (1 - track()); return; }      // de vuelta a la pista 1, la de su bateria
+        if (channel <= 0) { transport (channel); return; }
         press (Main); if (! panel.text (0).contains ("Play/Record")) { say ("Vuelve a la pantalla principal (MAIN SCREEN) y prueba otra vez"); return; }
         home (1); for (int i = 0; i < 6 && track() > 1; ++i) turn (1 - track());
         bool found = false;
