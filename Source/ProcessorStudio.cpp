@@ -1,0 +1,87 @@
+// MPC3000 Studio - lo que la une al resto del estudio: MIDI OUT, pistas para otras maquinas, proyectos y los sonidos de la MPC60.
+#include "PluginProcessor.h"
+#include "ProgramMaker.h"
+
+namespace mpc3000
+{
+// MIDI OUT 1 del sistema -> MIDI de salida del plugin
+void MPC3000AudioProcessor::takeMidiOut (juce::MidiBuffer& out, int)
+{
+    uint8_t b;
+    while (bridge.popMidiOut (b))
+    {
+        if (b >= 0xf8) { if (b != 0xfe) out.addEvent (&b, 1, 0); continue; }
+        if (b & 0x80) { outSysex = b == 0xf0; outMsg[0] = b; outLen = 1; continue; }
+        if (outSysex || outLen == 0) continue;
+        outMsg[outLen++] = b;
+        const int need = (outMsg[0] & 0xe0) == 0xc0 || outMsg[0] == 0xf1 || outMsg[0] == 0xf3 ? 2 : 3;
+        if (outLen >= need) { out.addEvent (outMsg, need, 0); outLen = outMsg[0] < 0xf0 ? 1 : 0; }
+    }
+}
+
+void MPC3000AudioProcessor::prepareTrack (int channel)
+{
+    if (! bridge.booted() || channel < 1 || channel > 16 || (setter != nullptr && setter->busy())) return;
+    if (controller.getLeds() & ledBit (Led::Play)) { const juce::ScopedLock l (newsLock); lastNews = "Para la secuencia (STOP) antes de preparar una pista"; return; }
+    setter.reset();
+    xstudio::SequencerPanel p; p.mpc3000 = true;
+    p.text = [this] (int l) { return bridge.text (l); };
+    p.key = [this] (int k, bool d) { controller.rawPanel (0x90, (uint8_t) k, d ? 0x7f : 0); };
+    p.wheel = [this] (int n) { controller.rawPanel (0xe0, n > 0 ? 0 : 0x7f, n > 0 ? 0 : 0x7f); };
+    setter = std::make_unique<xstudio::TrackSetter> (p, channel, [this] (juce::String s) { const juce::ScopedLock l (newsLock); lastNews = s; });
+}
+
+void MPC3000AudioProcessor::timerCallback()
+{
+    if (const int c = askedTrack.exchange (0); c > 0) prepareTrack (c);
+    if (waiting.getSize() > 0 && bridge.booted()) { bridge.loadMachine (waiting.getData(), waiting.getSize()); waiting.reset(); }
+}
+
+//============================================================================== proyectos: la maquina entera en un archivo
+void MPC3000AudioProcessor::putMachine (const juce::MemoryBlock& m)
+{
+    if (m.getSize() < 1000) return;
+    waiting = m; cached = m;      // se pone en cuanto termina de arrancar
+    if (bridge.state() == MameBridge::State::Off || bridge.state() == MameBridge::State::Failed) { juce::String msg; startCore (msg); }
+}
+static const char* const kProject = "MPC3000 proyecto 1";
+juce::String MPC3000AudioProcessor::saveProject (const juce::File& f)
+{
+    if (! coreRunning()) return "Enciende la MPC3000 real para guardar el proyecto";
+    juce::MemoryBlock m; if (! bridge.saveMachine (m)) return "La maquina no pudo guardar su estado";
+    juce::MemoryOutputStream o; o.writeString (kProject); o.write (m.getData(), m.getSize());
+    if (! f.replaceWithData (o.getData(), o.getDataSize())) return "No pude escribir " + f.getFullPathName();
+    cached = m; return "Proyecto guardado: " + f.getFileName();
+}
+juce::String MPC3000AudioProcessor::openProject (const juce::File& f)
+{
+    juce::MemoryBlock d, m; if (! f.loadFileAsData (d)) return "No pude leer " + f.getFileName();
+    juce::MemoryInputStream i (d, false); if (i.readString() != kProject) return f.getFileName() + " no es un proyecto de la MPC3000";
+    i.readIntoMemoryBlock (m); putMachine (m); return "Proyecto abierto: " + f.getFileName();
+}
+
+//============================================================================== los 34 sonidos de la MPC60
+juce::File MPC3000AudioProcessor::mpc60Folder() { return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("XStudio").getChildFile ("Sonidos MPC60"); }
+bool MPC3000AudioProcessor::mpc60Program (MpcProgram& p, juce::String& msg) const
+{
+    p.name = "MPC60"; auto files = mpc60Folder().findChildFiles (juce::File::findFiles, false, "*.wav"); files.sort();
+    for (auto& f : files)      // "01 Nombre.wav": el numero es el pad
+    {
+        const int pad = f.getFileName().getIntValue() - 1; MpcSound s; if (pad < 0 || pad > 63 || ! loadSoundFile (f, s, false, 20, msg)) continue;
+        s.name = MpcDisk::cleanName (f.getFileNameWithoutExtension().fromFirstOccurrenceOf (" ", false, false)); p.pads.push_back ({ pad, (int) p.sounds.size() }); p.sounds.push_back (std::move (s));
+    }
+    if (p.sounds.empty()) { msg = "Abre una vez la MPC60 en XStudio: deja sus sonidos en " + mpc60Folder().getFullPathName(); return false; }
+    return true;
+}
+// la primera vez entran solos en el disco, antes de encender
+void MPC3000AudioProcessor::firstMpc60Kit()
+{
+    MpcProgram p; juce::String m; MpcDisk disk; if (mpc60Done || ! mpc60Folder().isDirectory() || ! mpc60Program (p, m)) return;
+    if (coreSettings.scsiDisk == juce::File()) coreSettings.scsiDisk = coreSettings.dataDir.getChildFile ("MPC3000-SCSI.hd");
+    coreSettings.dataDir.createDirectory(); mpc60Done = disk.open (coreSettings.scsiDisk, m) && disk.addProgram (p, true, m) && disk.save (m); saveCoreSettings();
+}
+juce::String MPC3000AudioProcessor::addMpc60Kit()
+{
+    MpcProgram p; juce::String m; if (! mpc60Program (p, m)) return m; mpc60Done = true; return writeProgramToDisk (p, true);
+}
+}

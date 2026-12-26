@@ -12,6 +12,7 @@
 #include "MameBridge.h"
 #include "StudioBridge.h"
 #include "MpcDisk.h"
+#include "TrackSetter.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -42,7 +43,7 @@ struct LcdFrame
     void text (int col, int row, std::string_view s, bool invert = false) noexcept;
 };
 
-class MPC3000AudioProcessor final : public juce::AudioProcessor
+class MPC3000AudioProcessor final : public juce::AudioProcessor, private juce::Timer
 {
 public:
     MPC3000AudioProcessor();
@@ -59,7 +60,7 @@ public:
 
     const juce::String getName() const override { return "MPC3000 Studio"; }
     bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 1.0; }
 
@@ -85,6 +86,15 @@ public:
     void saveCoreSettings() const;
     // Escribe un programa (WAV/MP3 ya convertidos) en el disco SCSI y reinicia la maquina con el disco.
     juce::String writeProgramToDisk (const MpcProgram& p, bool startup);
+    // ---- Proyectos: la maquina entera (secuencias, sonidos, ajustes) en un archivo ----
+    juce::String saveProject (const juce::File& f);
+    juce::String openProject (const juce::File& f);
+    // ---- Los 34 sonidos de la MPC60, como programa MPC60 en el disco SCSI ----
+    static juce::File mpc60Folder();
+    juce::String addMpc60Kit();
+    // ---- Prepara una pista para tocar otra maquina por el canal MIDI dado (1-16) ----
+    void prepareTrack (int channel);
+    juce::String news() const { const juce::ScopedLock l (newsLock); return lastNews; }
     bool coreRunning() const noexcept { return bridge.state() == MameBridge::State::Running; }
 
     // ---- Studio Bridge ----
@@ -124,6 +134,17 @@ private:
     void tapTempo();
 
     void loadCoreSettings();
+    void timerCallback() override;
+    void firstMpc60Kit();
+    void putMachine (const juce::MemoryBlock&);
+    bool mpc60Program (MpcProgram&, juce::String&) const;
+    juce::MemoryBlock waiting, cached;         // proyecto por abrir en cuanto arranque; ultimo estado guardado
+    juce::AudioBuffer<float> inBuf;
+    std::unique_ptr<xstudio::TrackSetter> setter;
+    std::atomic<int> askedTrack { 0 };
+    juce::CriticalSection newsLock; juce::String lastNews; bool mpc60Done = false;
+    uint8_t outMsg[3] {}; int outLen = 0; bool outSysex = false;      // MIDI OUT a medio llegar
+    void takeMidiOut (juce::MidiBuffer&, int samples);
     std::vector<std::vector<float>> coreBuf;   // 10 canales del nucleo, a la frecuencia del host
     std::vector<float*> corePtrs;
 

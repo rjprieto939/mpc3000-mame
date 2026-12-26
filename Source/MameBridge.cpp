@@ -8,7 +8,7 @@ namespace mpc3000
 {
 MameBridge::MameBridge (MPC3000PanelController& c) : juce::Thread ("MPC3000 core bridge"), controller (c) {}
 
-MameBridge::~MameBridge() { stop(); }
+MameBridge::~MameBridge() { stop(); if (stateDir != juce::File()) stateDir.deleteRecursively(); }
 
 juce::File MameBridge::defaultDataDir()
 {
@@ -109,6 +109,10 @@ bool MameBridge::start (const Settings& s, juce::String& message)
     s.dataDir.getChildFile ("nvram").createDirectory();
     s.dataDir.getChildFile ("cfg").createDirectory();
 
+    // cada maquina abierta guarda su estado en su propia carpeta (puede haber varias a la vez)
+    if (stateDir == juce::File()) stateDir = s.dataDir.getChildFile ("estado").getChildFile (juce::Uuid().toString());
+    stateDir.createDirectory();
+
     listener = std::make_unique<juce::StreamingSocket>();
     if (! listener->createListener (0, "127.0.0.1")) { message = "No pude abrir el puerto local para el emulador."; listener.reset(); return false; }
     const auto port = juce::String (listener->getBoundPort());
@@ -124,6 +128,7 @@ bool MameBridge::start (const Settings& s, juce::String& message)
                              "-rompath", s.dataDir.getChildFile ("roms").getFullPathName(),
                              "-nvram_directory", s.dataDir.getChildFile ("nvram").getFullPathName(),
                              "-cfg_directory", s.dataDir.getChildFile ("cfg").getFullPathName(),
+                             "-state_directory", stateDir.getFullPathName(),
                              "-video", "none", "-window", "-sound", "none", "-skip_gameinfo", "-noreadconfig" };
     if (s.floppy.existsAsFile())
         args.addArray ({ "-flop", s.floppy.getFullPathName() });
@@ -144,6 +149,9 @@ bool MameBridge::start (const Settings& s, juce::String& message)
     helloSeen = false;
     primed = false;
     midiOut.clear();
+    midiFromCore.clear();
+    { const juce::ScopedLock l (textLock); lcdText.fill (' '); }
+    { const juce::ScopedLock l (commandLock); commands.clear(); }
     currentState = State::Starting;
     startThread (juce::Thread::Priority::high);
     message = "Arrancando la MPC3000 (sistema 3.11)...";
@@ -215,6 +223,19 @@ void MameBridge::handleFrame (uint8_t type, const uint8_t* d, int len)
             }
             break;
 
+        case 'T':
+            if (len == (int) lcdText.size())
+            {
+                const juce::ScopedLock l (textLock);
+                std::memcpy (lcdText.data(), d, lcdText.size());
+            }
+            break;
+
+        case 'O':
+            if (len > 1 && d[0] == 0)      // solo el conector 1 (canales 1A-16A)
+                for (int i = 1; i < len; ++i) midiFromCore.push (d[i]);
+            break;
+
         case 'E':
             if (len >= 2)
                 controller.setLeds (uint16_t (d[0] | d[1] << 8));   // mismo orden que el enum Led (led0-15 del driver)
@@ -268,6 +289,7 @@ void MameBridge::run()
                 if ((int) (in.size() - pos) < 3 + len)
                     break;
                 handleFrame (in[pos], in.data() + pos + 3, len);
+                if (in[pos] == 'A') sendInput (*sock, len / (2 * kChannels));
                 pos += 3 + (size_t) len;
             }
             in.erase (in.begin(), in.begin() + (std::ptrdiff_t) pos);
@@ -284,6 +306,14 @@ void MameBridge::run()
             outBytes.push_back (b);
         if (! outBytes.empty() && ! sendFrame (*sock, 'M', outBytes.data(), (int) outBytes.size()))
             break;
+
+        {
+            std::vector<std::pair<uint8_t, juce::String>> todo;
+            { const juce::ScopedLock l (commandLock); todo.swap (commands); }
+            bool ok = true;
+            for (auto& c : todo) ok = ok && sendFrame (*sock, c.first, (const uint8_t*) c.second.toRawUTF8(), (int) c.second.getNumBytesAsUTF8());
+            if (! ok) break;
+        }
 
         if (++idle >= 250)
         {
@@ -311,6 +341,67 @@ bool MameBridge::copyLcd (std::array<uint8_t, kLcdWidth * kLcdHeight / 8>& out) 
     const juce::SpinLock::ScopedLockType sl (lcdLock);
     out = lcd;
     return true;
+}
+
+juce::String MameBridge::text (int line) const
+{
+    const juce::ScopedLock l (textLock);
+    juce::String s;
+    for (int i = 0; i < 40; ++i) { const auto c = (uint8_t) lcdText[(size_t) (juce::jlimit (0, 7, line) * 40 + i)]; s << juce::String::charToString (c >= 32 && c < 127 ? (juce::juce_wchar) c : (juce::juce_wchar) ' '); }
+    return s;
+}
+
+// La entrada va al mismo paso que el audio que la maquina entrega: por cada muestra que saca, una que entra.
+void MameBridge::sendInput (juce::StreamingSocket& s, int frames)
+{
+    if (! inPrimed) { if (inFifo.getNumReady() < 1323) return; inPrimed = true; }      // 30 ms de colchon
+    if (const int extra = inFifo.getNumReady() - 6615; extra > 0) inFifo.finishedRead (extra);
+    std::vector<uint8_t> out ((size_t) frames * 4, 0);
+    const auto scope = inFifo.read (juce::jmin (frames, inFifo.getNumReady())); size_t o = 0; bool sound = false;
+    auto copy = [&] (int start, int n) { for (int i = 0; i < n * 2; ++i) { const auto v = inData[(size_t) (start * 2 + i)]; sound = sound || v != 0; out[o++] = (uint8_t) (v & 255); out[o++] = (uint8_t) ((v >> 8) & 255); } };
+    copy (scope.startIndex1, scope.blockSize1); copy (scope.startIndex2, scope.blockSize2);
+    if (scope.blockSize1 + scope.blockSize2 == 0) inPrimed = false;
+    if (sound) inQuiet = 0; else if (++inQuiet > 400) return;      // en silencio no hace falta mandar nada
+    sendFrame (s, 'I', out.data(), (int) out.size());
+}
+
+void MameBridge::writeInput (const float* l, const float* r, int frames, double hostRate) noexcept
+{
+    if (currentState.load() != State::Running || hostRate <= 0) return;
+    const double step = hostRate / kCoreRate;
+    for (int i = 0; i < frames; ++i)
+    {
+        for (; inFrac < 1.0; inFrac += step)
+        {
+            const auto w = inFifo.write (1); if (w.blockSize1 + w.blockSize2 == 0) continue;
+            const auto at = (size_t) (w.blockSize1 ? w.startIndex1 : w.startIndex2) * 2; const auto t = (float) inFrac;
+            inData[at] = (int16_t) juce::jlimit (-32768.0f, 32767.0f, (inPrev[0] + (l[i] - inPrev[0]) * t) * 32767.0f); inData[at + 1] = (int16_t) juce::jlimit (-32768.0f, 32767.0f, (inPrev[1] + (r[i] - inPrev[1]) * t) * 32767.0f);
+        }
+        inFrac -= 1.0; inPrev[0] = l[i]; inPrev[1] = r[i];
+    }
+}
+
+bool MameBridge::saveMachine (juce::MemoryBlock& out, int timeoutMs)
+{
+    if (! booted() && currentState.load() != State::Running) return false;
+    const auto name = "estado" + juce::String (++stateSerial); const auto file = stateDir.getChildFile ("mpc3000").getChildFile (name + ".sta"); file.deleteFile();
+    { const juce::ScopedLock l (commandLock); commands.push_back ({ (uint8_t) 'S', name }); }
+    juce::int64 last = -1; const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) timeoutMs;
+    while (juce::Time::getMillisecondCounter() < end)
+    {
+        juce::Thread::sleep (25); const auto n = file.getSize();
+        if (n > 1000 && n == last) { const bool ok = file.loadFileAsData (out) && out.getSize() > 1000 && std::memcmp (out.getData(), "MAMESAVE", 8) == 0; file.deleteFile(); return ok; }
+        last = n;
+    }
+    return false;
+}
+
+bool MameBridge::loadMachine (const void* data, size_t size)
+{
+    if (currentState.load() != State::Running || size < 1000) return false;
+    const auto name = "abrir" + juce::String (++stateSerial); const auto file = stateDir.getChildFile ("mpc3000").getChildFile (name + ".sta"); file.getParentDirectory().createDirectory();
+    if (! file.replaceWithData (data, size)) return false;
+    const juce::ScopedLock l (commandLock); commands.push_back ({ (uint8_t) 'R', name }); return true;
 }
 
 void MameBridge::pushMidi (const uint8_t* data, int size) noexcept

@@ -629,6 +629,10 @@ void MPC3000Editor::showCoreMenu()
     m.addItem (5, "Meter disquete... (reinicia la maquina)");
     m.addItem (6, "Sacar disquete" + (cs.floppy.existsAsFile() ? "  (" + cs.floppy.getFileName() + ")" : juce::String()), cs.floppy != juce::File());
     m.addSeparator();
+    m.addItem (12, "Guardar proyecto...  (secuencias, sonidos y ajustes)", proc.coreRunning());
+    m.addItem (13, "Abrir proyecto...");
+    m.addSeparator();
+    m.addItem (14, "Cargar los sonidos de la MPC60  (reinicia la maquina)");
     m.addItem (8, "Crear programa con WAV / MP3...");
     m.addItem (9, "Disco SCSI: elegir imagen..." + (cs.scsiDisk.existsAsFile() ? "  (" + cs.scsiDisk.getFileName() + ")" : juce::String()));
     m.addItem (10, "Quitar el disco SCSI", cs.scsiDisk != juce::File());
@@ -674,6 +678,13 @@ void MPC3000Editor::showCoreMenu()
                          { proc.coreSettings.scsiDisk = f; restartIfOn(); }); break;
             case 10: c.scsiDisk = juce::File(); restartIfOn(); break;
             case 11: toggleBigLcd(); break;
+            case 12:
+                chooser = std::make_unique<juce::FileChooser> ("Guardar el proyecto de la MPC3000", juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Proyecto.mpc3000"), "*.mpc3000");
+                chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+                                      [this] (const juce::FileChooser& fc) { if (fc.getResult() != juce::File()) announce (proc.saveProject (fc.getResult().withFileExtension ("mpc3000"))); });
+                break;
+            case 13: pick ("Abrir un proyecto de la MPC3000", "*.mpc3000", [this] (const juce::File& f) { announce (proc.openProject (f)); }); break;
+            case 14: announce (proc.addMpc60Kit()); break;
             default: break;
         }
     });
@@ -713,7 +724,8 @@ void MPC3000Editor::timerCallback()
 
     {
         auto t = proc.bridge.statusText();
-        if (proc.bridge.state() == MameBridge::State::Off && coreMessage.isNotEmpty())
+        if (const auto n = proc.news(); n != lastNews) { lastNews = n; announce (n); }
+        if ((proc.bridge.state() == MameBridge::State::Off || juce::Time::getMillisecondCounter() < newsUntil) && coreMessage.isNotEmpty())
             t = coreMessage;
         else if (proc.bridge.state() == MameBridge::State::Off && ! proc.coreSettings.mpcSys.existsAsFile())
             t = "Toca aqui y elige MPC.SYS";

@@ -126,11 +126,15 @@ MPCs on other hardware:
 //  127.0.0.1:puerto y habla por ahi con el plugin. Cada mensaje es [tipo][longitud 16 bits LE][datos]:
 //    plugin -> MAME  'P' bytes del protocolo del panel IC602 (los mismos que mandaria la ROM del panel)
 //                    'M' bytes MIDI para el MIDI IN 1
+//                    'I' entrada de sampleo: muestras de 16 bits intercaladas L R a 44,1 kHz
+//                    'S' guardar la maquina entera en un archivo de estado (nombre)    'R' recuperarla
 //                    'Q' salir
 //    MAME -> plugin  'H' hola: version, frecuencia de muestreo (32 bits), canales
 //                    'A' audio: muestras de 16 bits intercaladas, 10 canales (L, R, salidas 1-8)
 //                    'L' pantalla: 240x64 a 1 bit por pixel (1920 bytes), solo cuando cambia
 //                    'E' LEDs: 16 bits (bit n = ledn)
+//                    'T' texto de la pantalla: 8 lineas de 40 caracteres, solo cuando cambia
+//                    'O' MIDI OUT: [conector 0-3][bytes]
 //  Si el plugin se cierra, MAME se cierra tambien.
 //**************************************************************************
 
@@ -293,6 +297,19 @@ private:
 	TIMER_CALLBACK_MEMBER(midi_bit_tick);
 	emu_timer *m_midi_bit_timer = nullptr;
 	std::deque<uint8_t> m_midi_tx;
+	// conversor A/D: canal 2 del DMA. El puerto C del 8255 'adcexp' elige canal (bit 4 izquierdo, bit 5 derecho) y lo arranca (bit 6)
+	std::deque<int16_t> m_adc_in;
+	uint8_t m_adc_mode = 0;
+	bool m_adc_right = false, m_adc_primed = false;
+	int16_t m_adc_hold[2] = {};
+	emu_timer *m_adc_timer = nullptr;
+	void adc_mode_w(uint8_t data);
+	uint16_t adc_dma_r();
+	int m_adc_due = 0;
+	TIMER_CALLBACK_MEMBER(adc_tick) { m_adc_due = std::min(m_adc_due + 1, 4096); m_maincpu->dreq_w<2>(1); }
+	std::vector<uint8_t> m_midi_sent[4];      // lo que el sistema saca por sus MIDI OUT
+	uint8_t m_lcd_text[320] = {};
+	template <int Ch> void sio_w(offs_t offset, uint8_t data);
 	uint16_t m_midi_shift = 0;
 	int m_midi_bits = 0;
 	std::vector<uint8_t> m_bridge_in;
@@ -312,6 +329,7 @@ void mpc3000_state::machine_start()
 	m_panel_bit_timer = timer_alloc(FUNC(mpc3000_state::panel_bit_tick), this);
 	m_panel_scan_timer = timer_alloc(FUNC(mpc3000_state::panel_scan_tick), this);
 	m_midi_bit_timer = timer_alloc(FUNC(mpc3000_state::midi_bit_tick), this);
+	m_adc_timer = timer_alloc(FUNC(mpc3000_state::adc_tick), this);
 	bridge_open();
 	save_item(NAME(m_key_scan_row));
 	save_item(NAME(m_drum_scan_row));
@@ -319,6 +337,13 @@ void mpc3000_state::machine_start()
 	save_item(NAME(m_last_dial));
 	save_item(NAME(m_count_dial));
 	save_item(NAME(m_quadrature_phase));
+	save_item(NAME(m_panel_shift));
+	save_item(NAME(m_panel_bits));
+	save_item(NAME(m_midi_shift));
+	save_item(NAME(m_midi_bits));
+	save_item(NAME(m_adc_mode));
+	save_item(NAME(m_adc_right));
+	save_item(NAME(m_adc_due));
 }
 
 void mpc3000_state::machine_reset()
@@ -647,6 +672,21 @@ void mpc3000_state::bridge_poll()
 			if (m_midi_tx.size() < 8192)
 				m_midi_tx.insert(m_midi_tx.end(), d, d + len);
 		}
+		else if (type == 'I')
+		{
+			for (size_t i = 0; i + 1 < len; i += 2)
+				m_adc_in.push_back(int16_t(d[i] | (d[i + 1] << 8)));
+			while (m_adc_in.size() > 2 * 4410)      // mas de 100 ms: sobra
+				m_adc_in.pop_front(), m_adc_in.pop_front();
+		}
+		else if (type == 'S' || type == 'R')
+		{
+			std::string name(reinterpret_cast<const char *>(d), len);
+			if (type == 'S')
+				machine().schedule_save(std::move(name));
+			else
+				machine().schedule_load(std::move(name));
+		}
 		else if (type == 'Q')
 			machine().schedule_exit();
 		pos += 3 + len;
@@ -669,8 +709,24 @@ void mpc3000_state::bridge_poll()
 		bridge_send('E', l, 2);
 		m_leds_sent = leds;
 	}
+	for (int ch = 0; ch < 4; ch++)
+		if (!m_midi_sent[ch].empty())
+		{
+			std::vector<uint8_t> m{ uint8_t(ch) };
+			m.insert(m.end(), m_midi_sent[ch].begin(), m_midi_sent[ch].end());
+			m_midi_sent[ch].clear();
+			bridge_send('O', m.data(), m.size());
+		}
 	if (m_lcd_dirty)
 	{
+		uint8_t text[sizeof(m_lcd_text)];
+		for (int i = 0; i < int(sizeof(text)); i++)
+			text[i] = m_lcdc->space().read_byte(i);
+		if (memcmp(text, m_lcd_text, sizeof(text)))
+		{
+			memcpy(m_lcd_text, text, sizeof(text));
+			bridge_send('T', text, sizeof(text));
+		}
 		bridge_send('L', m_lcd_bits, sizeof(m_lcd_bits));
 		m_lcd_dirty = false;
 	}
@@ -718,6 +774,64 @@ uint32_t mpc3000_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 	return r;
 }
 
+// conversor A/D de la entrada de sampleo: entrega una palabra por muestra (dos, L y R, en estereo) por el canal 2 del DMA
+void mpc3000_state::adc_mode_w(uint8_t data)
+{
+	if (data == m_adc_mode)
+		return;
+	m_adc_mode = data;
+	m_adc_right = false;
+	m_adc_due = 0;
+	const int channels = BIT(data, 4) + BIT(data, 5);
+	if (BIT(data, 6) && channels)
+	{
+		const attotime period = attotime::from_ticks(768 / channels, 33.8688_MHz_XTAL);
+		m_adc_timer->adjust(period, 0, period);
+	}
+	else
+	{
+		m_adc_timer->adjust(attotime::never);
+		m_maincpu->dreq_w<2>(0);
+	}
+}
+
+uint16_t mpc3000_state::adc_dma_r()
+{
+	m_maincpu->dreq_w<2>(0);
+	if (m_adc_due > 0 && --m_adc_due > 0)
+		m_maincpu->dreq_w<2>(1);
+	const bool stereo = BIT(m_adc_mode, 4) && BIT(m_adc_mode, 5);
+	if (!stereo || !m_adc_right)
+	{
+		// el sonido llega del plugin a trozos: 40 ms de colchon antes de empezar
+		if (!m_adc_primed && m_adc_in.size() >= 2 * 1764)
+			m_adc_primed = true;
+		if (m_adc_primed && m_adc_in.size() >= 2)
+		{
+			m_adc_hold[0] = m_adc_in[0];
+			m_adc_hold[1] = m_adc_in[1];
+			m_adc_in.pop_front();
+			m_adc_in.pop_front();
+		}
+		else
+		{
+			m_adc_hold[0] = m_adc_hold[1] = 0;
+			m_adc_primed = false;
+		}
+	}
+	const int ch = stereo ? int(m_adc_right) : BIT(m_adc_mode, 5);
+	m_adc_right = !m_adc_right;
+	return uint16_t(m_adc_hold[ch]);
+}
+
+// los bytes que el sistema escribe en cada canal del TE7774 salen por su MIDI OUT; se copian para el plugin
+template <int Ch> void mpc3000_state::sio_w(offs_t offset, uint8_t data)
+{
+	if (offset == 0 && m_bridge && m_midi_sent[Ch].size() < 8192)
+		m_midi_sent[Ch].push_back(data);
+	m_sio->write_cs<Ch>(offset, data);
+}
+
 void mpc3000_state::mpc3000_map(address_map &map)
 {
 	map(0x000000, 0x07ffff).mirror(0x80000).rom().region("maincpu", 0);
@@ -732,10 +846,14 @@ void mpc3000_state::mpc3000_io_map(address_map &map)
 	map(0x0060, 0x006f).m(m_dsp, FUNC(l7a1045_sound_device::map));
 	map(0x0080, 0x0087).rw("dioexp", FUNC(i8255_device::read), FUNC(i8255_device::write)).umask16(0x00ff);
 	map(0x00a0, 0x00bf).m("spc", FUNC(mb89352_device::map)).umask16(0x00ff);
-	map(0x00c0, 0x00c7).rw("sio", FUNC(te7774_device::read_cs<0>), FUNC(te7774_device::write_cs<0>)).umask16(0x00ff);
-	map(0x00c8, 0x00cf).rw("sio", FUNC(te7774_device::read_cs<1>), FUNC(te7774_device::write_cs<1>)).umask16(0x00ff);
-	map(0x00d0, 0x00d7).rw("sio", FUNC(te7774_device::read_cs<2>), FUNC(te7774_device::write_cs<2>)).umask16(0x00ff);
-	map(0x00d8, 0x00df).rw("sio", FUNC(te7774_device::read_cs<3>), FUNC(te7774_device::write_cs<3>)).umask16(0x00ff);
+	map(0x00c0, 0x00c7).r(m_sio, FUNC(te7774_device::read_cs<0>)).umask16(0x00ff);
+	map(0x00c0, 0x00c7).w(FUNC(mpc3000_state::sio_w<0>)).umask16(0x00ff);
+	map(0x00c8, 0x00cf).r(m_sio, FUNC(te7774_device::read_cs<1>)).umask16(0x00ff);
+	map(0x00c8, 0x00cf).w(FUNC(mpc3000_state::sio_w<1>)).umask16(0x00ff);
+	map(0x00d0, 0x00d7).r(m_sio, FUNC(te7774_device::read_cs<2>)).umask16(0x00ff);
+	map(0x00d0, 0x00d7).w(FUNC(mpc3000_state::sio_w<2>)).umask16(0x00ff);
+	map(0x00d8, 0x00df).r(m_sio, FUNC(te7774_device::read_cs<3>)).umask16(0x00ff);
+	map(0x00d8, 0x00df).w(FUNC(mpc3000_state::sio_w<3>)).umask16(0x00ff);
 	map(0x00e0, 0x00e0).rw(m_lcdc, FUNC(hd61830_device::data_r), FUNC(hd61830_device::data_w)).umask16(0x00ff);
 	map(0x00e2, 0x00e2).rw(m_lcdc, FUNC(hd61830_device::status_r), FUNC(hd61830_device::control_w)).umask16(0x00ff);
 	map(0x00e8, 0x00eb).m(m_fdc, FUNC(upd72069_device::map)).umask16(0x00ff);
@@ -1030,7 +1148,9 @@ void mpc3000_state::mpc3000(machine_config &config)
 	pit.set_clk<1>(V53_PCLKOUT);
 	pit.set_clk<2>(V53_PCLKOUT);
 
-	I8255(config, "adcexp"); // MB89255B
+	i8255_device &adcexp(I8255(config, "adcexp")); // MB89255B
+	adcexp.out_pc_callback().set(FUNC(mpc3000_state::adc_mode_w));
+	m_maincpu->in_io16r_cb<2>().set(FUNC(mpc3000_state::adc_dma_r));
 	I8255(config, "dioexp"); // MB89255B
 
 	HD61830(config, m_lcdc, 4.9152_MHz_XTAL / 2 / 2); // LC7981

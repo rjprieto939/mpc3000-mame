@@ -4,7 +4,8 @@
 // driver por ese socket (ver overlay/src/mame/akai/mpc3000.cpp). Cada mensaje es
 // [tipo][longitud 16 bits LE][datos]:
 //   plugin -> MAME  'P' bytes del panel IC602   'M' MIDI IN 1   'Q' salir
-//   MAME -> plugin  'H' hola   'A' audio 10 canales int16 44,1 kHz   'L' pantalla 240x64x1   'E' LEDs
+//                  'I' entrada de sampleo (L R int16 a 44,1 kHz)   'S' / 'R' guardar / recuperar la maquina entera
+//   MAME -> plugin  'T' texto de la pantalla (8 x 40)   'O' MIDI OUT [conector][bytes]   'H' hola   'A' audio 10 canales int16 44,1 kHz   'L' pantalla 240x64x1   'E' LEDs
 //
 // Hilos: la interfaz llama a start()/stop(); el hilo del puente lee y escribe el socket; el hilo de
 // audio llama a pushMidi() y readAudio(). Todo lo compartido va por colas sin bloqueo o atomicos.
@@ -56,6 +57,17 @@ public:
     // remuestreando 44,1 kHz -> hostRate y corrigiendo la deriva con el llenado del bufer.
     void readAudio (float* const* out, int frames, double hostRate) noexcept;
 
+    // Entrada de sampleo (hilo de audio): a la frecuencia del host. Se manda al ritmo del reloj de la propia maquina.
+    void writeInput (const float* l, const float* r, int frames, double hostRate) noexcept;
+    // MIDI OUT del sistema (hilo de audio): bytes del conector A (salida 1). Devuelve false si no hay mas.
+    bool popMidiOut (uint8_t& b) noexcept { return midiFromCore.pop (b); }
+    // Lo que dice la pantalla, linea 0-7 (40 caracteres)
+    juce::String text (int line) const;
+    bool booted() const { return state() == State::Running && text (0).contains ("Play/Record"); }
+    // La maquina entera (secuencias, sonidos, ajustes) en un archivo. save espera a que MAME lo escriba (hilo de mensajes).
+    bool saveMachine (juce::MemoryBlock& out, int timeoutMs = 4000);
+    bool loadMachine (const void* data, size_t size);
+
     // Diagnostico (pruebas)
     uint64_t audioFramesReceived() const noexcept { return framesIn.load(); }
     int bufferedFrames() const noexcept { return audioFifo.getNumReady(); }
@@ -86,6 +98,22 @@ private:
 
     // MIDI: hilo de audio -> hilo del puente
     SpscQueue<uint8_t, 8192> midiOut;
+
+    SpscQueue<uint8_t, 8192> midiFromCore;
+    juce::CriticalSection textLock, commandLock;
+    std::array<char, 320> lcdText {};
+    std::vector<std::pair<uint8_t, juce::String>> commands;     // 'S' y 'R' pendientes de mandar
+    juce::File stateDir;
+    int stateSerial = 0;
+
+    // entrada de sampleo: hilo de audio -> hilo del puente (pares L R)
+    juce::AbstractFifo inFifo { 22050 };
+    std::vector<int16_t> inData = std::vector<int16_t> (22050 * 2);
+    double inFrac = 0;
+    float inPrev[2] {};
+    bool inUsed = false, inPrimed = false;
+    int inQuiet = 0;
+    void sendInput (juce::StreamingSocket& s, int frames);
 
     // audio: hilo del puente -> hilo de audio (muestras intercaladas de 10 canales)
     static constexpr int kFifoFrames = 44100;

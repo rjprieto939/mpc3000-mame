@@ -43,13 +43,16 @@ void LcdFrame::text (int col, int row, std::string_view s, bool invert) noexcept
 
 //==============================================================================
 MPC3000AudioProcessor::MPC3000AudioProcessor()
-    : AudioProcessor (BusesProperties().withOutput ("Stereo", juce::AudioChannelSet::stereo(), true)
+    : AudioProcessor (BusesProperties().withInput ("Entrada de sampleo", juce::AudioChannelSet::stereo(), juce::JUCEApplicationBase::isStandaloneApp())
+                                       .withOutput ("Stereo", juce::AudioChannelSet::stereo(), true)
                                        .withOutput ("Out 1-2", juce::AudioChannelSet::stereo(), false)
                                        .withOutput ("Out 3-4", juce::AudioChannelSet::stereo(), false)
                                        .withOutput ("Out 5-6", juce::AudioChannelSet::stereo(), false)
                                        .withOutput ("Out 7-8", juce::AudioChannelSet::stereo(), false))
 {
     loadCoreSettings();
+    firstMpc60Kit();
+    startTimer (250);
     if (coreEnabled)
     {
         juce::String msg;
@@ -59,6 +62,7 @@ MPC3000AudioProcessor::MPC3000AudioProcessor()
 
 MPC3000AudioProcessor::~MPC3000AudioProcessor()
 {
+    stopTimer(); setter.reset();
     bridge.stop();
 }
 
@@ -85,6 +89,7 @@ bool MPC3000AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 {
     if (layouts.getMainOutputChannelSet() != juce::AudioChannelSet::stereo())
         return false;
+    for (auto& in : layouts.inputBuses) if (! in.isDisabled() && in != juce::AudioChannelSet::stereo()) return false;
     for (int i = 1; i < layouts.outputBuses.size(); ++i)
         if (! layouts.outputBuses[i].isDisabled() && layouts.outputBuses[i] != juce::AudioChannelSet::stereo())
             return false;
@@ -98,6 +103,7 @@ void MPC3000AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     for (auto& v : voices)
         v.active = false;
     const auto n = (size_t) std::max (samplesPerBlock, 4096);
+    inBuf.setSize (2, (int) n);
     coreBuf.assign (MameBridge::kChannels, std::vector<float> (n));
     corePtrs.clear();
     for (auto& c : coreBuf) corePtrs.push_back (c.data());
@@ -115,6 +121,7 @@ void MPC3000AudioProcessor::loadCoreSettings()
         coreSettings.floppy = juce::File (x->getStringAttribute ("floppy"));
         coreSettings.scsiDisk = juce::File (x->getStringAttribute ("scsi"));
         coreEnabled = x->getBoolAttribute ("core", true);
+        mpc60Done = x->getBoolAttribute ("mpc60", false);
     }
     else
         coreEnabled = true;   // primera vez: si hay emulador y MPC.SYS, la maquina real arranca sola
@@ -134,6 +141,7 @@ void MPC3000AudioProcessor::saveCoreSettings() const
     x.setAttribute ("floppy", coreSettings.floppy.getFullPathName());
     x.setAttribute ("scsi", coreSettings.scsiDisk.getFullPathName());
     x.setAttribute ("core", coreEnabled);
+    x.setAttribute ("mpc60", mpc60Done);
     coreSettings.dataDir.createDirectory();
     x.writeTo (coreSettings.dataDir.getChildFile ("settings.xml"));
 }
@@ -181,6 +189,12 @@ void MPC3000AudioProcessor::stopCore()
 void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
+    if (getBusCount (true) > 0 && getBus (true, 0)->isEnabled() && coreRunning())      // la entrada de sampleo
+    {
+        const auto in = getBusBuffer (buffer, true, 0); const int n = juce::jmin (buffer.getNumSamples(), inBuf.getNumSamples());
+        for (int c = 0; c < 2; ++c) inBuf.copyFrom (c, 0, in, juce::jmin (c, in.getNumChannels() - 1), 0, n);
+        bridge.writeInput (inBuf.getReadPointer (0), inBuf.getReadPointer (1), n, sr);
+    }
     buffer.clear();
     if (! poweredOn.load())
     {
@@ -199,7 +213,9 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     {
         // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
         for (const auto meta : midi)
-            if (meta.numBytes <= 3)
+            if (meta.numBytes == 6 && meta.data[0] == 0xf0 && meta.data[1] == 0x7d && meta.data[2] == 0x58)
+                askedTrack = meta.data[4];      // XStudio pide una pista para el canal de una de sus maquinas
+            else if (meta.numBytes <= 3)
             {
                 // MPK mini (y controladores parecidos): sus pads mandan las notas 36-51 por el canal 10.
                 // Se pasan a las notas de los pads 1-16 de la MPC (las del programa por defecto), asi el pad 1
@@ -208,13 +224,16 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
                 const uint8_t st = d[0] & 0xf0;
                 if ((d[0] & 0x0f) == 9 && (st == 0x90 || st == 0x80 || st == 0xa0) && d[1] >= 36 && d[1] <= 51)
                 {
-                    static constexpr uint8_t padNotes[16] = { 37, 36, 42, 82, 40, 38, 46, 44, 48, 47, 45, 43, 49, 55, 51, 53 };
-                    d[1] = padNotes[d[1] - 36];
+                    // en el banco elegido con PAD BANK (A-D), como los pads del panel
+                    int bank = 0; const auto leds = controller.getLeds();
+                    for (int b = 1; b < 4; ++b) if ((leds >> (9 + b)) & 1) bank = b;
+                    d[1] = (uint8_t) MpcDisk::noteForPad (bank * 16 + d[1] - 36);
                     d[0] = st;   // al canal 1, el que escucha la MPC por defecto
                 }
                 bridge.pushMidi (d, meta.numBytes);
             }
         midi.clear();
+        takeMidiOut (midi, buffer.getNumSamples());
         PanelEvent e;
         while (controller.popEvent (e))       // el motor de prueba no suena; los pads del panel van a "Grabar MIDI"
             if (e.type == PanelEvent::Type::PadDown && recorder.midiActive())
@@ -558,6 +577,9 @@ void MPC3000AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     s.setProperty ("curve", (int) controller.velocityCurve.load(), nullptr);
     s.setProperty ("sliderTarget", (int) controller.sliderTarget.load(), nullptr);
     s.setProperty ("levels", (int) controller.sixteenLevelsParam.load(), nullptr);
+    // la maquina entera va dentro, asi el proyecto del DAW la recupera; sonando no se toca, vale la ultima
+    if (! (controller.getLeds() & ledBit (Led::Play)) && bridge.booted()) { juce::MemoryBlock m; if (bridge.saveMachine (m)) cached = m; }
+    if (cached.getSize() > 0) s.setProperty ("maquina", juce::var (cached), nullptr);
     juce::MemoryOutputStream out (destData, false);
     s.writeToStream (out);
 }
@@ -567,6 +589,7 @@ void MPC3000AudioProcessor::setStateInformation (const void* data, int sizeInByt
     const auto s = juce::ValueTree::readFromData (data, (size_t) sizeInBytes);
     if (! s.isValid())
         return;
+    if (auto* m = s.getProperty ("maquina").getBinaryData()) putMachine (*m);
     tempo10.store (juce::jlimit (300, 3000, (int) s.getProperty ("tempo10", 900)));
     swing.store (juce::jlimit (50, 75, (int) s.getProperty ("swing", 50)));
     timingCorrect.store (juce::jlimit (0, kNumTc - 1, (int) s.getProperty ("tc", 3)));

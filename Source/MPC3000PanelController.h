@@ -118,6 +118,9 @@ public:
     // Curva de velocidad (publica para pruebas).
     static int applyCurve (float v01, VelocityCurve c) noexcept;
 
+    // un mensaje del panel tal cual (teclas que pulsa el propio programa)
+    void rawPanel (uint8_t status, uint8_t d1, uint8_t d2) noexcept { sendPanel (status, d1, d2); }
+
 private:
     void sendPanel (uint8_t status, uint8_t d1, uint8_t d2) noexcept;
     void hitPad (int bank, int pad, int velocity, bool fromMidi);

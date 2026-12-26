@@ -203,6 +203,8 @@ private:
     PanelButton* latchedButton = nullptr;
     std::unique_ptr<juce::FileChooser> chooser;
     std::unique_ptr<ProgramMakerWindow> programMaker;
+    juce::String lastNews; juce::uint32 newsUntil = 0;
+    void announce (const juce::String& t) { coreMessage = t; newsUntil = juce::Time::getMillisecondCounter() + 9000; }
     juce::String coreMessage;
     juce::Image artCache;
     int lastBank = -1;

@@ -24,7 +24,7 @@ juce_add_plugin(MPC3000Studio
     FORMATS                 VST3 Standalone
     IS_SYNTH                TRUE
     NEEDS_MIDI_INPUT        TRUE
-    NEEDS_MIDI_OUTPUT       FALSE
+    NEEDS_MIDI_OUTPUT       TRUE
     IS_MIDI_EFFECT          FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
@@ -36,6 +36,7 @@ target_sources(MPC3000Studio PRIVATE
     Source/MpcDisk.cpp
     Source/ProgramMaker.cpp
     Source/PluginProcessor.cpp
+    Source/ProcessorStudio.cpp
     Source/PluginEditor.cpp)
 
 target_include_directories(MPC3000Studio PRIVATE Source)
