@@ -162,7 +162,7 @@ bool MpcDisk::open (const juce::File& image, juce::String& message)
     return true;
 }
 
-bool MpcDisk::save (juce::String& message)
+void MpcDisk::syncFats()
 {
     // la segunda FAT es copia de la primera
     for (int part = 0; part < kPartitions; ++part)
@@ -170,6 +170,32 @@ bool MpcDisk::save (juce::String& message)
         auto* b = img.data() + partBase (part);
         std::memcpy (b + (kRes + kFatSectors) * 512, b + kRes * 512, (size_t) kFatSectors * 512);
     }
+}
+
+juce::String MpcDisk::addSound (MpcSound s, const juce::StringArray& taken, juce::String& message)
+{
+    const auto files = listFiles (0); const auto base = cleanName (s.name).substring (0, 16); auto n = base;
+    for (int k = 2; taken.contains (n) || files.contains (n + ".SND"); ++k) { const auto tail = "_" + juce::String (k); n = base.substring (0, 16 - tail.length()) + tail; }
+    s.name = n; const auto snd = makeSnd (s);
+    if (! writeFile (0, n, "SND", snd.getData(), snd.getSize())) { message = "No cabe en el disco SCSI de la MPC (particion A)"; return {}; }
+    return n;
+}
+
+std::vector<std::pair<uint32_t, juce::MemoryBlock>> MpcDisk::changes (const std::vector<uint8_t>& a, const std::vector<uint8_t>& b)
+{
+    std::vector<std::pair<uint32_t, juce::MemoryBlock>> v; const size_t n = std::min (a.size(), b.size()) / 512;
+    for (size_t i = 0; i < n;)
+    {
+        if (std::memcmp (&a[i * 512], &b[i * 512], 512) == 0) { ++i; continue; }
+        size_t e = i; while (e < n && e - i < 64 && std::memcmp (&a[e * 512], &b[e * 512], 512) != 0) ++e;
+        v.push_back ({ (uint32_t) i, juce::MemoryBlock (&b[i * 512], (e - i) * 512) }); i = e;
+    }
+    return v;
+}
+
+bool MpcDisk::save (juce::String& message)
+{
+    syncFats();
     file.getParentDirectory().createDirectory();
     if (! file.replaceWithData (img.data(), img.size()))
     {

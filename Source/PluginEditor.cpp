@@ -169,6 +169,7 @@ void PadComponent::mouseDown (const juce::MouseEvent& e)
     pressed = true;
     ctl.padDown (pad, v);
     flash (int (v * 127));
+    if (onLibrary && ! e.mods.isPopupMenu()) onLibrary (pad);
 }
 
 void PadComponent::mouseDrag (const juce::MouseEvent& e)
@@ -446,6 +447,11 @@ MPC3000Editor::MPC3000Editor (MPC3000AudioProcessor& p)
     for (int i = 0; i < kPadsPerBank; ++i)
     {
         pads.push_back (std::make_unique<PadComponent> (p.controller, i));
+        pads.back()->onLibrary = [this] (int pad)
+        {
+            const int at = proc.padBank() * 16 + pad; xstudio::PadTarget t; t.owner = this; t.title = "MPC3000  -  pad " + juce::String::charToString (juce::juce_wchar ('A' + at / 16)) + juce::String (at % 16 + 1).paddedLeft ('0', 2);
+            t.put = [this, at] (const juce::File& f) { proc.soundToPad (at, f); }; t.listen = [this] (std::vector<float> d, double r) { proc.recorder.listen (std::move (d), r); }; t.status = [this] { return proc.news(); }; xstudio::PadLibraryWindow::clicked (std::move (t));
+        };
         addAndMakeVisible (*pads.back());
         place (*pads.back(), Rtl (padX[i % 4], padY[i / 4], padX[i % 4] + 62, padY[i / 4] + 62));
     }

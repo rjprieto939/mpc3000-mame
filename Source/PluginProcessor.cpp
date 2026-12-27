@@ -52,6 +52,7 @@ MPC3000AudioProcessor::MPC3000AudioProcessor()
 {
     loadCoreSettings();
     firstMpc60Kit();
+    mpk.onKnob = [this] (int k, float v) { knob (k, v); }; mpk.onTransport = [this] (int b) { button (b); }; mpk.onProgram = [this] (int p) { chooseBank (p & 3); };
     startTimer (250);
     if (coreEnabled)
     {
@@ -62,7 +63,7 @@ MPC3000AudioProcessor::MPC3000AudioProcessor()
 
 MPC3000AudioProcessor::~MPC3000AudioProcessor()
 {
-    stopTimer(); setter.reset();
+    stopTimer(); setter.reset(); padLoader.reset();
     bridge.stop();
 }
 
@@ -121,7 +122,7 @@ void MPC3000AudioProcessor::loadCoreSettings()
         coreSettings.floppy = juce::File (x->getStringAttribute ("floppy"));
         coreSettings.scsiDisk = juce::File (x->getStringAttribute ("scsi"));
         coreEnabled = x->getBoolAttribute ("core", true);
-        mpc60Done = x->getBoolAttribute ("mpc60", false);
+        mpc60Done = x->getIntAttribute ("mpc60kit", 0) >= 2;
     }
     else
         coreEnabled = true;   // primera vez: si hay emulador y MPC.SYS, la maquina real arranca sola
@@ -141,7 +142,7 @@ void MPC3000AudioProcessor::saveCoreSettings() const
     x.setAttribute ("floppy", coreSettings.floppy.getFullPathName());
     x.setAttribute ("scsi", coreSettings.scsiDisk.getFullPathName());
     x.setAttribute ("core", coreEnabled);
-    x.setAttribute ("mpc60", mpc60Done);
+    x.setAttribute ("mpc60kit", mpc60Done ? 2 : 0);      // 2: los sonidos corregidos (los primeros salian casi todos iguales)
     coreSettings.dataDir.createDirectory();
     x.writeTo (coreSettings.dataDir.getChildFile ("settings.xml"));
 }
@@ -214,26 +215,29 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
         for (const auto meta : midi)
             if (meta.numBytes == 6 && meta.data[0] == 0xf0 && meta.data[1] == 0x7d && meta.data[2] == 0x58)
-                askedTrack = meta.data[3] == 2 ? -1 - (meta.data[4] & 7) : (int) meta.data[4];      // XStudio pide una pista para el canal de una de sus maquinas
+                { hostIsStudio = true; if (meta.data[3] == 1 || meta.data[3] == 2) askedTrack = meta.data[3] == 2 ? -1 - (meta.data[4] & 7) : (int) meta.data[4]; }      // XStudio pide una pista para el canal de una de sus maquinas
             else if (meta.numBytes <= 3)
             {
-                // MPK mini (y controladores parecidos): sus pads mandan las notas 36-51 por el canal 10.
-                // Se pasan a las notas de los pads 1-16 de la MPC (las del programa por defecto), asi el pad 1
-                // del controlador toca el pad 1 de la MPC. El teclado (canal 1) llega tal cual.
-                uint8_t d[3] = { meta.data[0], meta.numBytes > 1 ? meta.data[1] : uint8_t (0), meta.numBytes > 2 ? meta.data[2] : uint8_t (0) };
-                const uint8_t st = d[0] & 0xf0;
-                if ((d[0] & 0x0f) == 9 && (st == 0x90 || st == 0x80 || st == 0xa0) && d[1] >= 36 && d[1] <= 51)
+                // Los pads del controlador (canal 10, con las notas que traiga) son los 16 pads del panel, en el banco elegido con PAD BANK (A-D).
+                // Con el banco B, C o D tambien las teclas (canal 1): asi suena siempre lo que hay en ese banco. En el banco A el teclado llega tal cual.
+                // Con una pista que toca otra maquina, todo pasa tal cual y no suenan los sonidos de la MPC.
+                if (const auto e = meta.getMessage(); mpk.take (e, true, e.isProgramChange() && e.getChannel() == 10)) continue; juce::MidiMessage pad; const auto* raw = meta.data; if (xstudio::MpkMini::padAsCc (meta.getMessage(), pad)) raw = pad.getRawData();
+                uint8_t d[3] = { raw[0], meta.numBytes > 1 ? raw[1] : uint8_t (0), meta.numBytes > 2 ? raw[2] : uint8_t (0) };
+                const uint8_t st = d[0] & 0xf0, ch = d[0] & 0x0f; const size_t n = d[1] & 127;
+                if (st == 0x90 || st == 0x80)
                 {
-                    // en el banco elegido con PAD BANK (A-D), como los pads del panel
-                    int bank = 0; const auto leds = controller.getLeds();
-                    for (int b = 1; b < 4; ++b) if ((leds >> (9 + b)) & 1) bank = b;
-                    d[1] = (uint8_t) MpcDisk::noteForPad (bank * 16 + d[1] - 36);
-                    d[0] = st;   // al canal 1, el que escucha la MPC por defecto
+                    if (padOf[n] > 0) { bridge.pushPanel (0x90, panelPadNumber (padOf[n] - 1), 0); padOf[n] = 0; if (st == 0x80 || d[2] == 0) continue; }
+                    if (st == 0x90 && d[2] > 0 && drumTrack.load() && (ch == 9 || (ch == 0 && padBank() > 0)))
+                    {
+                        const int p = (d[1] - 36) & 15; padOf[n] = (uint8_t) (p + 1); bridge.pushPanel (0x90, panelPadNumber (p), d[2]); continue;
+                    }
                 }
+                else if (st == 0xa0 && padOf[n] > 0) { bridge.pushPanel (0xa0, panelPadNumber (padOf[n] - 1), d[2]); continue; }
                 bridge.pushMidi (d, meta.numBytes);
             }
         midi.clear();
         takeMidiOut (midi, buffer.getNumSamples());
+        if (const int t = trackChannel.load(); hostIsStudio.load() && (t != toldChannel || --toldAt < 0)) { toldChannel = t; toldAt = 60; const uint8_t x[6] { 0xf0, 0x7d, 0x58, 3, (uint8_t) t, 0xf7 }; midi.addEvent (x, 6, 0); }      // XStudio sabe asi a donde mandar el teclado
         PanelEvent e;
         while (controller.popEvent (e))       // el motor de prueba no suena; los pads del panel van a "Grabar MIDI"
             if (e.type == PanelEvent::Type::PadDown && recorder.midiActive())

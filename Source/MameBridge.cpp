@@ -151,7 +151,7 @@ bool MameBridge::start (const Settings& s, juce::String& message)
     midiOut.clear();
     midiFromCore.clear();
     { const juce::ScopedLock l (textLock); lcdText.fill (' '); }
-    { const juce::ScopedLock l (commandLock); commands.clear(); }
+    { const juce::ScopedLock l (commandLock); commands.clear(); diskWrites.clear(); }
     currentState = State::Starting;
     startThread (juce::Thread::Priority::high);
     message = "Arrancando la MPC3000 (sistema 3.11)...";
@@ -299,6 +299,7 @@ void MameBridge::run()
         uint8_t b;
         while (outBytes.size() < 4096 && controller.popPanelByte (b))
             outBytes.push_back (b);
+        while (outBytes.size() < 4096 && fromMidi.pop (b)) outBytes.push_back (b);
         if (! outBytes.empty() && ! sendFrame (*sock, 'P', outBytes.data(), (int) outBytes.size()))
             break;
         outBytes.clear();
@@ -308,9 +309,10 @@ void MameBridge::run()
             break;
 
         {
-            std::vector<std::pair<uint8_t, juce::String>> todo;
-            { const juce::ScopedLock l (commandLock); todo.swap (commands); }
+            std::vector<std::pair<uint8_t, juce::String>> todo; std::vector<juce::MemoryBlock> sectors;
+            { const juce::ScopedLock l (commandLock); todo.swap (commands); sectors.swap (diskWrites); }
             bool ok = true;
+            for (auto& w : sectors) ok = ok && sendFrame (*sock, 'K', static_cast<const uint8_t*> (w.getData()), (int) w.getSize());
             for (auto& c : todo) ok = ok && sendFrame (*sock, c.first, (const uint8_t*) c.second.toRawUTF8(), (int) c.second.getNumBytesAsUTF8());
             if (! ok) break;
         }
@@ -394,6 +396,12 @@ bool MameBridge::saveMachine (juce::MemoryBlock& out, int timeoutMs)
         last = n;
     }
     return false;
+}
+
+void MameBridge::writeDisk (const std::vector<std::pair<uint32_t, juce::MemoryBlock>>& v)
+{
+    const juce::ScopedLock l (commandLock);
+    for (auto& [lba, data] : v) { juce::MemoryBlock b; const uint8_t h[4] { (uint8_t) lba, (uint8_t) (lba >> 8), (uint8_t) (lba >> 16), (uint8_t) (lba >> 24) }; b.append (h, 4); b.append (data.getData(), data.getSize()); diskWrites.push_back (std::move (b)); }
 }
 
 bool MameBridge::loadMachine (const void* data, size_t size)

@@ -39,6 +39,7 @@ class PadComponent final : public juce::Component
 {
 public:
     PadComponent (MPC3000PanelController& c, int padIndex);
+    std::function<void (int)> onLibrary;                         // un clic abre la libreria de sonidos
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;

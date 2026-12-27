@@ -67,6 +67,10 @@ public:
     // La maquina entera (secuencias, sonidos, ajustes) en un archivo. save espera a que MAME lo escriba (hilo de mensajes).
     bool saveMachine (juce::MemoryBlock& out, int timeoutMs = 4000);
     bool loadMachine (const void* data, size_t size);
+    // Sectores para el disco SCSI, con la maquina en marcha (el emulador tiene el archivo abierto para el solo)
+    void writeDisk (const std::vector<std::pair<uint32_t, juce::MemoryBlock>>& sectors);
+    // Teclas y pads desde el hilo de audio (los pads de un controlador)
+    void pushPanel (uint8_t a, uint8_t b, uint8_t c) noexcept { if (state() == State::Running && fromMidi.size() < 1000) { fromMidi.push (a); fromMidi.push (b); fromMidi.push (c); } }
 
     // Diagnostico (pruebas)
     uint64_t audioFramesReceived() const noexcept { return framesIn.load(); }
@@ -100,6 +104,8 @@ private:
     SpscQueue<uint8_t, 8192> midiOut;
 
     SpscQueue<uint8_t, 8192> midiFromCore;
+    SpscQueue<uint8_t, 1024> fromMidi;
+    std::vector<juce::MemoryBlock> diskWrites;                  // con commandLock
     juce::CriticalSection textLock, commandLock;
     std::array<char, 320> lcdText {};
     std::vector<std::pair<uint8_t, juce::String>> commands;     // 'S' y 'R' pendientes de mandar

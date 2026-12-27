@@ -55,6 +55,12 @@ public:
     // y, si startup = true, rehace STARTUP.APS con todos los programas de la particion A.
     bool addProgram (const MpcProgram& p, bool startup, juce::String& message);
     bool save (juce::String& message);
+    // Un sonido suelto en la particion A, con un nombre que no este ni en el disco ni en 'taken'; devuelve el nombre (vacio si no cabe)
+    juce::String addSound (MpcSound s, const juce::StringArray& taken, juce::String& message);
+    // lo que ha cambiado desde 'before', en trozos de sectores seguidos: { sector, datos }
+    std::vector<uint8_t> bytes() { syncFats(); return img; }
+    static std::vector<std::pair<uint32_t, juce::MemoryBlock>> changes (const std::vector<uint8_t>& before, const std::vector<uint8_t>& after);
+    void syncFats();
 
     // Para las pruebas
     juce::StringArray listFiles (int partition) const;

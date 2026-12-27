@@ -13,6 +13,8 @@
 #include "StudioBridge.h"
 #include "MpcDisk.h"
 #include "TrackSetter.h"
+#include "PadLoader.h"
+#include "MpkMini.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -94,6 +96,8 @@ public:
     juce::String addMpc60Kit();
     // ---- Prepara una pista para tocar otra maquina por el canal MIDI dado (1-16) ----
     void prepareTrack (int channel);
+    int padBank() const { const auto l = controller.getLeds(); for (int b = 1; b < 4; ++b) if (l & ledBit ((Led) ((int) Led::BankA + b))) return b; return 0; }
+    void soundToPad (int pad, const juce::File& f);              // pad 0-63, con la maquina en marcha
     juce::String news() const { const juce::ScopedLock l (newsLock); return lastNews; }
     bool coreRunning() const noexcept { return bridge.state() == MameBridge::State::Running; }
 
@@ -141,7 +145,7 @@ private:
     juce::MemoryBlock waiting, cached;         // proyecto por abrir en cuanto arranque; ultimo estado guardado
     juce::AudioBuffer<float> inBuf;
     std::unique_ptr<xstudio::TrackSetter> setter;
-    std::atomic<int> askedTrack { 0 };
+    std::atomic<int> askedTrack { 0 }; std::atomic<bool> drumTrack { true }; std::atomic<int> trackChannel { 0 }; std::atomic<bool> hostIsStudio { false }; int toldChannel = -1, toldAt = 0; xstudio::MpkInbox mpk; void knob (int k, float v); void button (int b); void tapKey (Button b, int after = 0); void chooseBank (int b); std::array<uint8_t, 128> padOf {}; std::unique_ptr<PadLoader> padLoader;
     juce::CriticalSection newsLock; juce::String lastNews; bool mpc60Done = false;
     uint8_t outMsg[3] {}; int outLen = 0; bool outSysex = false;      // MIDI OUT a medio llegar
     void takeMidiOut (juce::MidiBuffer&, int samples);
@@ -170,6 +174,7 @@ private:
     float clickAmp = 0, clickPhase = 0, clickFreq = 1000;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MPC3000AudioProcessor)
+    JUCE_DECLARE_WEAK_REFERENCEABLE (MPC3000AudioProcessor)
 };
 
 } // namespace mpc3000

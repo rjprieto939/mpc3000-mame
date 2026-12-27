@@ -28,7 +28,7 @@ public:
     void prepare (double sampleRate) { rate = sampleRate > 0 ? sampleRate : 44100.0; }
 
     // ---- hilo de audio ----
-    void process (const juce::AudioBuffer<float>& buffer)
+    void process (juce::AudioBuffer<float>& buffer)
     {
         const int n = buffer.getNumSamples();
         if (wavOn.load())
@@ -41,7 +41,15 @@ public:
             }
         }
         clock += n;
+        if (const juce::SpinLock::ScopedTryLockType l (heardLock); l.isLocked() && ! heard.empty())      // escuchar un sonido de la libreria
+            for (int i = 0; i < n; ++i)
+            {
+                const auto k = (size_t) heardAt; if (k + 1 >= heard.size()) { heardAt = 1.0e12; break; }
+                const float f = (float) (heardAt - (double) k), v = (heard[k] + (heard[k + 1] - heard[k]) * f) * 0.6f; heardAt += heardRate / rate; for (int c = 0; c < juce::jmin (2, buffer.getNumChannels()); ++c) buffer.addSample (c, i, v);
+            }
     }
+    void listen (std::vector<float> d, double r) { const juce::SpinLock::ScopedLockType l (heardLock); std::swap (heard, d); heardRate = r; heardAt = 0; }
+    std::vector<float> heard; double heardRate = 44100, heardAt = 0; juce::SpinLock heardLock;
     void note (int noteNumber, int velocity, int sampleOffset)
     {
         if (! midiOn.load()) return;

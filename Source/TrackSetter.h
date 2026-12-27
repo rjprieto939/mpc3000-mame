@@ -62,8 +62,8 @@ private:
         if (! found) { say ("No encontre una pista libre"); return; }
         const int mine = track(); press (Down); if (unused()) turn (1);
         for (int i = 0; i < 12 && position() != channel && ! threadShouldExit(); ++i) turn (channel - position());
-        if (panel.mpc3000 && trackLine().contains ("Type:DRUM")) { home (1); press (Right, 3); turn (1); }
-        home (1); say (current() == channel && track() == mine ? "Pista " + juce::String (mine) + " lista: canal " + juce::String (channel) + ". Graba con REC u OVER DUB y PLAY START" : juce::String ("No pude preparar la pista; hazlo a mano en la pantalla principal"));
+        if (panel.mpc3000 && trackLine().contains ("Type:DRUM")) { home (1); press (Right, 2); turn (-1); }      // si queda en DRUM sonarian ademas los pads de la MPC
+        home (1); say (current() == channel && track() == mine && ! (panel.mpc3000 && trackLine().contains ("Type:DRUM")) ? "Pista " + juce::String (mine) + " lista: canal " + juce::String (channel) + ". Graba con REC u OVER DUB y PLAY START" : juce::String ("No pude preparar la pista; hazlo a mano en la pantalla principal"));
     }
     void say (const juce::String& s) { if (report && ! threadShouldExit()) report (s); }
 };

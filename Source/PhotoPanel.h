@@ -1,6 +1,7 @@
 // Panel hecho con la foto de la maquina, sin retocarla: encima viven sus teclas, luces, deslizadores, perillas, pantalla y teclado.
 // Coordenadas = pixeles de la foto. Las funciones que la foto no tiene van en una franja aparte, debajo.
 #pragma once
+#include "PadLibrary.h"
 #include "MachineFiles.h"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <deque>
@@ -13,7 +14,7 @@ class PhotoPanel : public juce::AudioProcessorEditor, public juce::FileDragAndDr
 {
 public:
     using Rect = juce::Rectangle<float>;
-    struct Key { Rect r; std::function<void (bool)> press; std::function<bool()> lit; juce::Colour led; Rect ledAt; juce::String text, tip; int code = 0; enum Mode { Normal, UntilNext, Hold } mode = Normal; std::function<void (const juce::File&)> drop; std::function<void()> menu; bool down = false, latched = false; float round = 3; };
+    struct Key { Rect r; std::function<void (bool)> press; std::function<bool()> lit; juce::Colour led; Rect ledAt; juce::String text, tip; int code = 0; enum Mode { Normal, UntilNext, Hold } mode = Normal; std::function<void (const juce::File&)> drop; std::function<juce::String()> padName; std::function<void()> menu; bool down = false, latched = false; float round = 3; };
     struct Slide { Rect cap; float y0, y1; std::function<float()> get; std::function<void (float)> set; float slot = 6; int dx = 0, dy = 0; juce::String tip; float pad = 5; float home = -1; bool spring = false, blend = false; std::function<void()> menu; float shown = -9; };   // y0 = centro del mando arriba, y1 = abajo; dx, dy = desplazamiento hasta un trozo limpio de la foto
     struct Turn { float x, y, r; std::function<float()> get; std::function<void (float)> set; float photo = 0.5f; juce::String tip; float home = -1; std::function<void()> menu; float shown = -9; bool drawn = false; };
     struct Light { float x, y, r; juce::Colour c; std::function<bool()> on; bool litInPhoto = false; float ry = 0; int shown = -1; };   // ry > 0: luz rectangular
@@ -170,7 +171,13 @@ private:
     {
         if (onClick) { const bool was = k.down; onClick (k); if (k.down != was) return; }
         if (k.down) { release (k); return; } if (k.mode != Key::Normal) k.latched = true; held = &k; push (k);
+        if (k.drop && k.padName) { PadTarget t; t.owner = this; t.title = k.padName(); t.put = [this, &k] (const juce::File& f) { k.drop (f); }; t.listen = hear; t.status = padStatus; PadLibraryWindow::clicked (std::move (t)); }      // y se abre la libreria para cambiarle el sonido
     }
+public:
+    // para las pruebas: pulsa y suelta el pad n (los que admiten un sonido) como con el raton
+    bool clickPad (int n) { for (auto& k : keys) if (k.drop && k.padName && n-- == 0) { click (k); juce::Timer::callAfterDelay (120, [s = juce::Component::SafePointer<PhotoPanel> (this), &k] { if (s != nullptr) s->release (k); }); return true; } return false; }
+    std::function<void (std::vector<float>, double)> hear; std::function<juce::String()> padStatus;
+private:
     // quita de la copia de la foto los mandos que se mueven: su fondo sale de un trozo limpio de la misma foto
     void prepareCaps()
     {

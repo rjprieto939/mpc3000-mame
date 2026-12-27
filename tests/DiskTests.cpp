@@ -10,8 +10,13 @@ using namespace mpc3000;
 static int failures = 0;
 #define CHECK(c) do { if (! (c)) { std::printf ("FALLO: %s (linea %d)\n", #c, __LINE__); ++failures; } } while (0)
 
-int main()
+int main (int argc, char** argv)
 {
+    if (argc > 3)      // DiskTests disco.hd salida.hd NOMBRE: anade un tono, para probar la carga con la maquina en marcha
+    {
+        MpcDisk d; juce::String m; MpcSound s; s.name = argv[3]; for (int i = 0; i < 22050; ++i) s.pcm.push_back ((int16_t) (12000 * std::sin (2 * M_PI * 1234 * i / 44100.0)));
+        if (! d.open (juce::File (argv[1]), m)) return 1; const auto was = d.bytes(); std::printf ("%s\n", d.addSound (s, {}, m).toRawUTF8()); const auto now = d.bytes(); std::printf ("%d trozos\n", (int) MpcDisk::changes (was, now).size()); return juce::File (argv[2]).replaceWithData (now.data(), now.size()) ? 0 : 1;
+    }
     CHECK (MpcDisk::cleanName ("Kick Prueba (2).wav") == "KICK_PRUEBA__2__");
     CHECK (MpcDisk::cleanName ("caja") == "CAJA");
     CHECK (MpcDisk::noteForPad (0) == 37 && MpcDisk::noteForPad (5) == 38);

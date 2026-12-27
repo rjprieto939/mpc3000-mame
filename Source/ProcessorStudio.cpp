@@ -19,6 +19,23 @@ void MPC3000AudioProcessor::takeMidiOut (juce::MidiBuffer& out, int)
     }
 }
 
+void MPC3000AudioProcessor::tapKey (Button b, int after)
+{
+    juce::Timer::callAfterDelay (juce::jmax (1, after), [w = juce::WeakReference<MPC3000AudioProcessor> (this), b] { if (w == nullptr) return; w->controller.buttonDown (b); juce::Timer::callAfterDelay (70, [w, b] { if (w != nullptr) w->controller.buttonUp (b); }); });
+}
+void MPC3000AudioProcessor::chooseBank (int want) { const int n = (want - padBank() + 4) & 3; for (int i = 0; i < n; ++i) tapKey (Button::PadBank, 1 + i * 180); }
+// MPK mini: volumen, rueda, NOTE VARIATION, compas, paso, cursor a los lados, cursor arriba y abajo, banco de pads
+void MPC3000AudioProcessor::knob (int k, float v)
+{
+    auto arrows = [this, k, v] (Button less, Button more, int range) { const int n = mpk.nudge (k, v, range); for (int i = 0; i < juce::jmin (4, std::abs (n)); ++i) tapKey (n < 0 ? less : more, 1 + i * 150); };
+    switch (k) { case 0: masterGain = v; break; case 1: if (const int n = mpk.nudge (1, v, 64); n != 0) controller.wheel (n); break; case 2: controller.slider (juce::roundToInt (v * 127)); break; case 3: arrows (Button::RewindBar, Button::ForwardBar, 32); break; case 4: arrows (Button::RewindStep, Button::ForwardStep, 32); break; case 5: arrows (Button::Left, Button::Right, 24); break; case 6: arrows (Button::Up, Button::Down, 16); break; default: chooseBank (juce::jmin (3, (int) (v * 4))); }
+}
+void MPC3000AudioProcessor::button (int b)
+{
+    using K = xstudio::MpkMini; if (b == K::Rewind || b == K::Forward) { tapKey (b == K::Rewind ? Button::RewindBar : Button::ForwardBar); return; }
+    prepareTrack (b == K::Stop || (b == K::Play && (controller.getLeds() & ledBit (Led::Play)) != 0) ? xstudio::TrackSetter::Stop : b == K::Play ? xstudio::TrackSetter::Play : xstudio::TrackSetter::Overdub);
+}
+
 void MPC3000AudioProcessor::prepareTrack (int channel)
 {
     if (channel < xstudio::TrackSetter::Drums || channel > 16 || (setter != nullptr && setter->busy())) return;
@@ -32,8 +49,20 @@ void MPC3000AudioProcessor::prepareTrack (int channel)
     setter = std::make_unique<xstudio::TrackSetter> (p, channel, [this] (juce::String s) { const juce::ScopedLock l (newsLock); lastNews = s; });
 }
 
+void MPC3000AudioProcessor::soundToPad (int pad, const juce::File& f)
+{
+    auto say = [this] (juce::String s) { const juce::ScopedLock l (newsLock); lastNews = s; };
+    if (padLoader != nullptr && padLoader->busy()) { say ("Espera: la MPC aun esta poniendo el sonido anterior"); return; } if (! coreRunning()) { say ("Enciende la MPC3000 primero"); return; }
+    if (controller.getLeds() & ledBit (Led::Play)) { say ("Para la secuencia (STOP) antes de cambiar un sonido"); return; } if (! coreSettings.scsiDisk.existsAsFile()) { say ("La MPC no tiene su disco SCSI puesto: elige uno en su menu"); return; }
+    MpcSound s; juce::String msg; if (! loadSoundFile (f, s, true, 20, msg)) { say (msg); return; } s.name = MpcDisk::cleanName (f.getFileNameWithoutExtension()); padLoader.reset();
+    PadLoaderMachine m; m.disk = coreSettings.scsiDisk; m.text = [this] (int l) { return bridge.text (l); }; m.key = [this] (int k, bool d) { controller.rawPanel (0x90, (uint8_t) k, d ? 0x7f : 0); }; m.wheel = [this] (int n) { controller.rawPanel (0xe0, n > 0 ? 0 : 0x7f, n > 0 ? 0 : 0x7f); };
+    m.pad = [this] (int p, int v) { controller.rawPanel (0x90, panelPadNumber (p), (uint8_t) v); }; m.bank = [this] { return padBank(); }; m.ready = [this] { return bridge.state() == MameBridge::State::Running && bridge.text (0).trim().isNotEmpty(); }; m.writeDisk = [this] (const auto& v) { bridge.writeDisk (v); };
+    padLoader = std::make_unique<PadLoader> (std::move (m), pad, std::move (s), say);
+}
+
 void MPC3000AudioProcessor::timerCallback()
 {
+    if (const auto a = bridge.text (0); a.contains ("Play/Record")) { drumTrack = ! bridge.text (4).contains ("Type:MIDI"); trackChannel = drumTrack.load() ? 0 : juce::jlimit (0, 16, bridge.text (5).substring (4, 7).trim().getIntValue()); }
     if (const int c = askedTrack.exchange (0); c != 0) prepareTrack (c > 0 ? c : c + 1);      // un canal, o el transporte (STOP, PLAY, REC, OVER DUB)
     if (waiting.getSize() > 0 && bridge.booted()) { bridge.loadMachine (waiting.getData(), waiting.getSize()); waiting.reset(); }
 }

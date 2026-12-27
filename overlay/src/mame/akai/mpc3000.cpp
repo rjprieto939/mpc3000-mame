@@ -85,6 +85,7 @@ MPCs on other hardware:
 #include "cpu/nec/v5x.h"
 #include "cpu/upd7810/upd7810.h"
 #include "imagedev/floppy.h"
+#include "imagedev/harddriv.h"
 #include "machine/74259.h"
 #include "machine/i8255.h"
 #include "machine/input_merger.h"
@@ -127,6 +128,7 @@ MPCs on other hardware:
 //    plugin -> MAME  'P' bytes del protocolo del panel IC602 (los mismos que mandaria la ROM del panel)
 //                    'M' bytes MIDI para el MIDI IN 1
 //                    'I' entrada de sampleo: muestras de 16 bits intercaladas L R a 44,1 kHz
+//                    'K' escribir sectores en el disco SCSI
 //                    'S' guardar la maquina entera en un archivo de estado (nombre)    'R' recuperarla
 //                    'Q' salir
 //    MAME -> plugin  'H' hola: version, frecuencia de muestreo (32 bits), canales
@@ -686,6 +688,17 @@ void mpc3000_state::bridge_poll()
 				machine().schedule_save(std::move(name));
 			else
 				machine().schedule_load(std::move(name));
+		}
+		else if (type == 'K' && len >= 4 + 512)      // sectores del disco SCSI: el sector y sus datos (el emulador tiene el archivo abierto para el solo)
+		{
+			const uint32_t lba = d[0] | (d[1] << 8) | (d[2] << 16) | (uint32_t(d[3]) << 24);
+			for (harddisk_image_device &hd : device_type_enumerator<harddisk_image_device>(*this))
+				if (hd.exists())
+				{
+					for (size_t i = 0; 4 + (i + 1) * 512 <= len; ++i)
+						hd.write(lba + i, d + 4 + i * 512);
+					break;
+				}
 		}
 		else if (type == 'Q')
 			machine().schedule_exit();
