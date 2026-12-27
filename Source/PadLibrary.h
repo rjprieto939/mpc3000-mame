@@ -80,7 +80,7 @@ private:
     }
     static bool fromPack (const Item& i, std::vector<float>& out, double& rate)
     {
-        juce::FileInputStream in (i.file); if (! in.openedOk() || ! in.setPosition (i.at)) return false; juce::MemoryBlock b; if (in.readIntoMemoryBlock (b, (ssize_t) i.bytes) != i.bytes) return false; constexpr size_t kZone = 34; constexpr int gap = 640; const auto head = (size_t) i.zones * kZone; if (b.getSize() <= head) return false;
+        juce::FileInputStream in (i.file); if (! in.openedOk() || ! in.setPosition (i.at)) return false; juce::MemoryBlock b; if (in.readIntoMemoryBlock (b, (juce::pointer_sized_int) i.bytes) != i.bytes) return false; constexpr size_t kZone = 34; constexpr int gap = 640; const auto head = (size_t) i.zones * kZone; if (b.getSize() <= head) return false;
         const auto* p = static_cast<const char*> (b.getData()); const auto all = ogg (p + head, b.getSize() - head); std::vector<Zone> v; int at = 0;
         for (int k = 0; k < i.zones; ++k) { const auto* q = p + (size_t) k * kZone; Zone z; z.length = juce::ByteOrder::littleEndianInt (q) & 0x7fffffff; std::memcpy (&z.rate, q + 4, 4); std::memcpy (&z.root, q + 8, 4); z.loop = q[12] != 0 ? (int) juce::ByteOrder::littleEndianInt (q + 13) : -1; z.hi = (int) juce::ByteOrder::littleEndianInt (q + 21); z.start = at; at += z.length + gap; if (z.rate > 1000 && z.rate < 200000) v.push_back (z); }
         return pick (all, v, out, rate);
