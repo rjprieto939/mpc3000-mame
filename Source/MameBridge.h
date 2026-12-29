@@ -63,6 +63,7 @@ public:
     bool popMidiOut (uint8_t& b) noexcept { return midiFromCore.pop (b); }
     // Lo que dice la pantalla, linea 0-7 (40 caracteres)
     juce::String text (int line) const;
+    bool copyText (uint8_t* out320) const;      // las 8 lineas de 40, sin reservar memoria
     bool booted() const { return state() == State::Running && text (0).contains ("Play/Record"); }
     // La maquina entera (secuencias, sonidos, ajustes) en un archivo. save espera a que MAME lo escriba (hilo de mensajes).
     bool saveMachine (juce::MemoryBlock& out, int timeoutMs = 4000);

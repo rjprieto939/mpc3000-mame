@@ -8,6 +8,7 @@
 //    no hay emulador o MPC.SYS.
 #pragma once
 
+#include "PadMarks.h"
 #include "MPC3000PanelController.h"
 #include "MameBridge.h"
 #include "StudioBridge.h"
@@ -116,6 +117,7 @@ public:
 
     // Ultimo golpe de pad (raton, teclado o MIDI) para el destello en la interfaz.
     uint32_t hitSerial() const noexcept { return hits.load(); }
+    xstudio::PadMarks marks;                 // que pad toca cada tecla o pad del controlador
     int lastHitPad() const noexcept { return lastPad.load(); }
     int lastHitVelocity() const noexcept { return lastVel.load(); }
 
@@ -144,6 +146,7 @@ private:
     bool mpc60Program (MpcProgram&, juce::String&) const;
     juce::MemoryBlock waiting, cached;         // proyecto por abrir en cuanto arranque; ultimo estado guardado
     juce::AudioBuffer<float> inBuf;
+    std::array<uint8_t, kLcdWidth * kLcdHeight / 8> lcdNow {}, lcdSent {}; int lcdWanted = 0, lcdClock = 0; bool lcdFresh = false; uint16_t lcdLeds = 0; void packLcd (juce::MidiBuffer&);
     std::unique_ptr<xstudio::TrackSetter> setter;
     std::atomic<int> askedTrack { 0 }; std::atomic<bool> drumTrack { true }; std::atomic<int> trackChannel { 0 }; std::atomic<bool> hostIsStudio { false }; int toldChannel = -1, toldAt = 0; xstudio::MpkInbox mpk; void knob (int k, float v); void button (int b); void tapKey (Button b, int after = 0); void chooseBank (int b); std::array<uint8_t, 128> padOf {}; std::unique_ptr<PadLoader> padLoader;
     juce::CriticalSection newsLock; juce::String lastNews; bool mpc60Done = false;

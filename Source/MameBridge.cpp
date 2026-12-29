@@ -345,6 +345,8 @@ bool MameBridge::copyLcd (std::array<uint8_t, kLcdWidth * kLcdHeight / 8>& out) 
     return true;
 }
 
+bool MameBridge::copyText (uint8_t* out320) const { const juce::ScopedTryLock l (textLock); if (! l.isLocked()) return false; std::memcpy (out320, lcdText.data(), 320); return true; }
+
 juce::String MameBridge::text (int line) const
 {
     const juce::ScopedLock l (textLock);

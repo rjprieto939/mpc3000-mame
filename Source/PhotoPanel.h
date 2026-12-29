@@ -14,7 +14,7 @@ class PhotoPanel : public juce::AudioProcessorEditor, public juce::FileDragAndDr
 {
 public:
     using Rect = juce::Rectangle<float>;
-    struct Key { Rect r; std::function<void (bool)> press; std::function<bool()> lit; juce::Colour led; Rect ledAt; juce::String text, tip; int code = 0; enum Mode { Normal, UntilNext, Hold } mode = Normal; std::function<void (const juce::File&)> drop; std::function<juce::String()> padName; std::function<void()> menu; bool down = false, latched = false; float round = 3; };
+    struct Key { Rect r; std::function<void (bool)> press; std::function<bool()> lit; juce::Colour led; Rect ledAt; juce::String text, tip; int code = 0; enum Mode { Normal, UntilNext, Hold } mode = Normal; std::function<void (const juce::File&)> drop; std::function<juce::String()> padName; std::function<void()> menu; bool down = false, latched = false; float round = 3; std::function<juce::String()> tag; juce::String shownTag; };   // tag: rotulo pequeno en la esquina (la nota del controlador que toca ese pad)
     struct Slide { Rect cap; float y0, y1; std::function<float()> get; std::function<void (float)> set; float slot = 6; int dx = 0, dy = 0; juce::String tip; float pad = 5; float home = -1; bool spring = false, blend = false; std::function<void()> menu; float shown = -9; };   // y0 = centro del mando arriba, y1 = abajo; dx, dy = desplazamiento hasta un trozo limpio de la foto
     struct Turn { float x, y, r; std::function<float()> get; std::function<void (float)> set; float photo = 0.5f; juce::String tip; float home = -1; std::function<void()> menu; float shown = -9; bool drawn = false; };
     struct Light { float x, y, r; juce::Colour c; std::function<bool()> on; bool litInPhoto = false; float ry = 0; int shown = -1; };   // ry > 0: luz rectangular
@@ -227,6 +227,11 @@ private:
         if (k.down) { g.setColour (juce::Colours::black.withAlpha (0.38f)); g.fillRoundedRectangle (r, k.round * s); g.setColour (juce::Colours::white.withAlpha (k.latched ? 0.9f : 0.35f)); g.drawRoundedRectangle (r.reduced (0.7f), k.round * s, (k.latched ? 2.0f : 1.0f) * s); }
         if (over == &k) { g.setColour (juce::Colour (0xff27b7e8)); g.drawRoundedRectangle (r.expanded (2), k.round * s, 2.5f * s); }
         if (k.lit && k.lit()) { if (k.ledAt.isEmpty()) { g.setColour (k.led.withAlpha (0.45f)); g.fillRoundedRectangle (r, k.round * s); } else { const auto l = S (k.ledAt); glow (g, l, k.led, s); g.setColour (k.led.brighter (0.4f)); g.fillRoundedRectangle (l, 1.5f * s); } }
+        if (k.shownTag.isNotEmpty())
+        {
+            const auto b = juce::Rectangle<float> (r.getRight() - 25 * s, r.getY() + 3 * s, 22 * s, 13 * s); g.setColour (juce::Colours::black.withAlpha (0.72f)); g.fillRoundedRectangle (b, 3 * s);
+            g.setColour (juce::Colour (0xff56e0ff)); g.setFont (juce::FontOptions (11 * s, juce::Font::bold)); g.drawText (k.shownTag, b, juce::Justification::centred);
+        }
     }
     static bool black (int n) { return ((1 << (n % 12)) & 0x54a) != 0; }
     Rect keyArea (int note) const { int i = 0; for (int n = pn.first; n < note; ++n) i += ! black (n); const float w = (pn.x1 - pn.x0) / (float) pn.whites, x = pn.x0 + (float) i * w; return black (note) ? Rect (x - w * 0.3f, pn.top, w * 0.6f, pn.mid - pn.top) : Rect (x, pn.top, w, pn.bottom - pn.top); }
@@ -244,7 +249,7 @@ private:
         for (auto& l : lights) if (const int v = l.on(); v != l.shown) { l.shown = v; repaint (S (box (l.x, l.y, l.r * 8, l.r * 8)).toNearestInt()); }
         for (auto& w : slides) if (const float v = w.get(); std::abs (v - w.shown) > 0.002f) { w.shown = v; repaint (S (track (w)).expanded (5).toNearestInt()); }
         for (auto& w : turns) if (const float v = w.get(); std::abs (v - w.shown) > 0.002f) { w.shown = v; repaint (S (box (w.x, w.y, w.r * 2.4f, w.r * 2.4f)).toNearestInt()); }
-        size_t i = 0; lits.resize (keys.size(), false); for (auto& k : keys) { const bool v = k.lit && k.lit(); if (v != lits[i]) { lits[i] = v; repaint (S (k.r.getUnion (k.ledAt.isEmpty() ? k.r : k.ledAt)).expanded (8).toNearestInt()); } ++i; }
+        size_t i = 0; lits.resize (keys.size(), false); for (auto& k : keys) { const bool v = k.lit && k.lit(); if (k.tag) if (const auto t = k.tag(); t != k.shownTag) { k.shownTag = t; repaint (S (k.r).expanded (4).toNearestInt()); } if (v != lits[i]) { lits[i] = v; repaint (S (k.r.getUnion (k.ledAt.isEmpty() ? k.r : k.ledAt)).expanded (8).toNearestInt()); } ++i; }
         if (hasPiano && pn.isOn) { juce::BigInteger b; for (int n = pn.first; n <= lastNote(); ++n) if (pn.isOn (n)) b.setBit (n); if (b != shownNotes) { shownNotes = b; repaint (S ({ pn.x0, pn.top, pn.x1 - pn.x0, pn.bottom - pn.top }).toNearestInt().expanded (2)); } }
         if (until != 0 && juce::Time::getMillisecondCounter() > until) { until = 0; repaint(); }
     }

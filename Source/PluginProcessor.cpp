@@ -215,7 +215,7 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         // MPC3000 real: el MIDI entra por su MIDI IN y el sistema decide (pads 37-100, etc.)
         for (const auto meta : midi)
             if (meta.numBytes == 6 && meta.data[0] == 0xf0 && meta.data[1] == 0x7d && meta.data[2] == 0x58)
-                { hostIsStudio = true; if (meta.data[3] == 1 || meta.data[3] == 2) askedTrack = meta.data[3] == 2 ? -1 - (meta.data[4] & 7) : (int) meta.data[4]; }      // XStudio pide una pista para el canal de una de sus maquinas
+                { if (meta.data[3] == 6) { lcdWanted = 200; if (meta.data[4] == 1) lcdFresh = true; continue; } hostIsStudio = true; if (meta.data[3] == 1 || meta.data[3] == 2) askedTrack = meta.data[3] == 2 ? -1 - (meta.data[4] & 7) : (int) meta.data[4]; }      // XStudio pide una pista para el canal de una de sus maquinas
             else if (meta.numBytes <= 3)
             {
                 // Los pads del controlador (canal 10, con las notas que traiga) son los 16 pads del panel, en el banco elegido con PAD BANK (A-D).
@@ -226,10 +226,17 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
                 const uint8_t st = d[0] & 0xf0, ch = d[0] & 0x0f; const size_t n = d[1] & 127;
                 if (st == 0x90 || st == 0x80)
                 {
+                    if (st == 0x80 || d[2] == 0) marks.off ((int) n);
                     if (padOf[n] > 0) { bridge.pushPanel (0x90, panelPadNumber (padOf[n] - 1), 0); padOf[n] = 0; if (st == 0x80 || d[2] == 0) continue; }
                     if (st == 0x90 && d[2] > 0 && drumTrack.load() && (ch == 9 || (ch == 0 && padBank() > 0)))
                     {
-                        const int p = (d[1] - 36) & 15; padOf[n] = (uint8_t) (p + 1); bridge.pushPanel (0x90, panelPadNumber (p), d[2]); continue;
+                        const int p = (d[1] - 36) & 15; padOf[n] = (uint8_t) (p + 1); marks.on (padBank(), p, (int) n); bridge.pushPanel (0x90, panelPadNumber (p), d[2]); continue;
+                    }
+                    if (st == 0x90 && d[2] > 0 && drumTrack.load())
+                    {
+                        // banco A desde las teclas: el pad que tiene esa nota en el programa
+                        static constexpr uint8_t padNote[16] = { 37, 36, 42, 82, 40, 38, 46, 44, 48, 47, 45, 43, 49, 55, 51, 53 };
+                        for (int p = 0; p < 16; ++p) if (padNote[p] == n) marks.on (0, p, (int) n);
                     }
                 }
                 else if (st == 0xa0 && padOf[n] > 0) { bridge.pushPanel (0xa0, panelPadNumber (padOf[n] - 1), d[2]); continue; }
@@ -238,6 +245,8 @@ void MPC3000AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         midi.clear();
         takeMidiOut (midi, buffer.getNumSamples());
         if (const int t = trackChannel.load(); hostIsStudio.load() && (t != toldChannel || --toldAt < 0)) { toldChannel = t; toldAt = 60; const uint8_t x[6] { 0xf0, 0x7d, 0x58, 3, (uint8_t) t, 0xf7 }; midi.addEvent (x, 6, 0); }      // XStudio sabe asi a donde mandar el teclado
+        // XStudio ensena la pantalla de la maquina en su ESTUDIO MIDI: mientras la pide, se le manda entera (7 bits por byte) cada vez que cambia
+        if (lcdWanted > 0) { --lcdWanted; lcdClock -= buffer.getNumSamples(); if (lcdClock <= 0) { lcdClock = (int) (getSampleRate() / 15); if (! bridge.copyLcd (lcdNow)) lcdNow.fill (0); if (lcdFresh || lcdNow != lcdSent || controller.getLeds() != lcdLeds) { lcdFresh = false; lcdSent = lcdNow; lcdLeds = controller.getLeds(); packLcd (midi); } } }
         PanelEvent e;
         while (controller.popEvent (e))       // el motor de prueba no suena; los pads del panel van a "Grabar MIDI"
             if (e.type == PanelEvent::Type::PadDown && recorder.midiActive())
@@ -521,6 +530,14 @@ void MPC3000AudioProcessor::renderVoices (float* l, float* r, int n)
 }
 
 //==============================================================================
+void MPC3000AudioProcessor::packLcd (juce::MidiBuffer& midi)
+{
+    std::array<uint8_t, 4 + (kLcdWidth * kLcdHeight + 6) / 7 + 320 + 3 + 1> x {}; constexpr size_t T = 4 + (kLcdWidth * kLcdHeight + 6) / 7; x[0] = 0xf0; x[1] = 0x7d; x[2] = 0x58; x[3] = 5;
+    for (int i = 0; i < kLcdWidth * kLcdHeight; ++i) if (lcdSent[(size_t) (i >> 3)] >> (7 - (i & 7)) & 1) x[(size_t) (4 + i / 7)] |= (uint8_t) (1 << (i % 7));
+    if (! bridge.copyText (x.data() + T)) std::fill_n (x.begin() + (long) T, 320, (uint8_t) 32); for (size_t i = T; i < T + 320; ++i) if (x[i] < 32 || x[i] > 126) x[i] = 32;
+    const auto leds = controller.getLeds(); x[T + 320] = leds & 127; x[T + 321] = (leds >> 7) & 127; x[T + 322] = (leds >> 14) & 3;
+    x.back() = 0xf7; midi.addEvent (x.data(), (int) x.size(), 0);
+}
 void MPC3000AudioProcessor::renderScreen (LcdFrame& f) const
 {
     if (! poweredOn.load()) { f.clear(); return; }
